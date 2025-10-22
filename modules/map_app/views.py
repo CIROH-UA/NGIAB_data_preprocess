@@ -118,6 +118,7 @@ def forcings_progress_ws(ws):
         time.sleep(0.25)
 
 
+
 def download_forcings(data_source, start_time, end_time, paths):
     if data_source == "aorc":
         raw_data = load_aorc_zarr(start_time.year, end_time.year)
@@ -126,7 +127,7 @@ def download_forcings(data_source, start_time, end_time, paths):
     else:
         raise ValueError(f"Unknown data source: {data_source}")
     gdf = gpd.read_file(paths.geopackage_path, layer="divides")
-    cached_data = save_and_clip_dataset(raw_data, gdf, start_time, end_time, paths.cached_nc_file)
+    cached_data = save_and_clip_dataset(raw_data, gdf, start_time, end_time, paths.cached_zarr_file)
     return cached_data
 
 
