@@ -7,6 +7,7 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
+
 import geopandas as gpd
 from data_processing.create_configs import create_modular_configs
 from data_processing.create_realization import create_modular_realization
@@ -307,23 +308,33 @@ def run_cli():
             "command": " ".join(cmd),
         }), 500
 
-    if result.returncode != 0:
+    combined_output = f"{result.stdout}\n{result.stderr}".lower()
+    if result.returncode != 0 or "not found" in combined_output or "error" in combined_output:
         return jsonify({
             "status": "failed",
             "error": result.stderr or result.stdout,
             "command": " ".join(cmd),
         }), 500
 
-    input_type = data.get("input_type", "basin")
     input_feature = data.get("input_feature", "")
-    base_output = Path(os.path.expanduser(output_root)) if output_root else Path.home() / ".ngiab"
 
-     # Return the generated command and output folder so the UI can display them to the user.
+    if output_root:
+        base_output = Path(os.path.expanduser(output_root))
+    else:
+        base_output = Path.home() / "ngiab_data_preprocess"
+
+    output_name = (
+        f"gage-{input_feature}"
+        if data.get("input_type") == "gage" and not input_feature.startswith("gage-")
+        else input_feature
+    )
+
+    # Return the generated command and output folder so the UI can display them to the user.
     return jsonify({
         "status": "completed",
         "command": " ".join(cmd),
         "output": result.stdout,
-        "output_dir": str(base_output / f"{input_type}-{input_feature}"),
+        "output_dir": str(base_output / output_name),
     }), 200
 
 @main.route("/logs", methods=["GET"])
