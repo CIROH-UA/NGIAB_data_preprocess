@@ -7,7 +7,6 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
-
 import geopandas as gpd
 from data_processing.create_configs import create_modular_configs
 from data_processing.create_realization import create_modular_realization
@@ -211,6 +210,7 @@ def get_realization():
 def get_catids_from_vpu():
     raise NotImplementedError
 
+
 @main.route("/gage_location", methods=["POST"])
 def gage_location():
     data = json.loads(request.data.decode("utf-8"))
@@ -247,11 +247,14 @@ def gage_location():
     geom = match.geometry
     point = geom if geom.geom_type == "Point" else geom.centroid
 
-    return jsonify({
-        "gage_id": gage_id,
-        "lon": point.x,
-        "lat": point.y,
-    }), 200
+    return jsonify(
+        {
+            "gage_id": gage_id,
+            "lon": point.x,
+            "lat": point.y,
+        }
+    ), 200
+
 
 # Run the complete workflow by translating UI selections into the existing CLI command.
 @main.route("/run_cli", methods=["POST"])
@@ -276,7 +279,7 @@ def run_cli():
     output_root = data.get("output_root")
     if output_root:
         cmd += ["--output_root", os.path.expanduser(output_root)]
-    
+
     # Pass the selected forcing dataset through to the CLI.
     source = data.get("source")
     if source:
@@ -302,19 +305,23 @@ def run_cli():
         )
     except Exception as exc:
         logger.exception("Failed to start workflow")
-        return jsonify({
-            "status": "failed",
-            "error": str(exc),
-            "command": " ".join(cmd),
-        }), 500
+        return jsonify(
+            {
+                "status": "failed",
+                "error": str(exc),
+                "command": " ".join(cmd),
+            }
+        ), 500
 
     combined_output = f"{result.stdout}\n{result.stderr}".lower()
     if result.returncode != 0 or "not found" in combined_output or "error" in combined_output:
-        return jsonify({
-            "status": "failed",
-            "error": result.stderr or result.stdout,
-            "command": " ".join(cmd),
-        }), 500
+        return jsonify(
+            {
+                "status": "failed",
+                "error": result.stderr or result.stdout,
+                "command": " ".join(cmd),
+            }
+        ), 500
 
     input_feature = data.get("input_feature", "")
 
@@ -330,12 +337,15 @@ def run_cli():
     else:
         output_dir = FilePaths(output_name).output_dir
 
-    return jsonify({
-        "status": "completed",
-        "command": " ".join(cmd),
-        "output": result.stdout,
-        "output_dir": str(output_dir),
-    }), 200
+    return jsonify(
+        {
+            "status": "completed",
+            "command": " ".join(cmd),
+            "output": result.stdout,
+            "output_dir": str(output_dir),
+        }
+    ), 200
+
 
 @main.route("/logs", methods=["GET"])
 def get_logs():
