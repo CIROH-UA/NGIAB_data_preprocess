@@ -2,15 +2,13 @@
 ## It is the entry point for the application and is equivalent to run.sh
 import logging
 import webbrowser
-from pathlib import Path
 from threading import Timer
 
 from data_processing.file_paths import FilePaths
 from data_processing.graph_utils import get_graph
 
 from map_app import app, console_handler
-
-LOG_PATH = Path.home() / ".ngiab" / "app.log"
+from map_app.views import LOG_FILE as LOG_PATH
 
 
 def open_browser():
