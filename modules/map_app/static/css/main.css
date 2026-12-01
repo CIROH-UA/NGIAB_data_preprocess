@@ -704,3 +704,20 @@ body {
   color: var(--color-base-content);
   opacity: 0.7;
 }
+
+/* Lift the bottom map controls (attribution) clear of the minimized console
+   bar, which is fixed over the bottom of the page. */
+#map .maplibregl-ctrl-bottom-left,
+#map .maplibregl-ctrl-bottom-right {
+  bottom: 44px;
+}
+
+/* Link out to the datastream viewer at the bottom of the results panel */
+#datastream-viewer-link {
+  margin-top: 12px;
+  white-space: normal;
+  height: auto;
+  min-height: var(--size);
+  padding-block: 6px;
+  line-height: 1.3;
+}
