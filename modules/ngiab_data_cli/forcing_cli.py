@@ -95,7 +95,7 @@ def main() -> None:
     start_time = args.start_date.strftime("%Y-%m-%d %H:%M")
     end_time = args.end_date.strftime("%Y-%m-%d %H:%M")
 
-    cached_zarr_path = args.output_file.parent / (args.input_file.stem + "-raw-gridded-data.nc")
+    cached_zarr_path = args.output_file.parent / (args.input_file.stem + "-raw-gridded-data.zarr")
     print(cached_zarr_path)
     if args.source == "aorc":
         data = load_aorc_zarr(args.start_date.year, args.end_date.year)
