@@ -18,13 +18,19 @@ function gpkgForOutputDir(dir) {
 }
 
 // Validation shared by the step buttons; each returns null after alerting.
-function requireBasinId(action) {
-    const catId = getSelectedIdentifier();
-    if (!catId || !catId.startsWith("cat-")) {
-        alert(`Please select or enter a basin ID, like cat-2739307, before ${action}.`);
+// The domain is a catchment (cat-…) or, with the Gage box ticked, a gage id.
+function requireDomain(action) {
+    const inputFeature = getSelectedIdentifier();
+    const isGage = document.getElementById("gage-checkbox").checked;
+    if (isGage ? !/\d/.test(inputFeature) : !inputFeature.startsWith("cat-")) {
+        alert(
+            isGage
+                ? `Please select or enter a gage ID, like 01646500, before ${action}.`
+                : `Please select or enter a basin ID, like cat-2739307, or a gage, before ${action}.`
+        );
         return null;
     }
-    return catId;
+    return { input_feature: inputFeature, input_type: isGage ? "gage" : "basin" };
 }
 
 function requireTimes() {
@@ -41,12 +47,12 @@ function requireTimes() {
     return { startTime, endTime };
 }
 
-// Return the existing subset geopackage path for a basin, or null.
-async function existingSubsetPath(catId) {
+// Return the existing subset geopackage path for a domain, or null.
+async function existingSubsetPath(domain) {
     const response = await fetch("/subset_check", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify([catId]),
+        body: JSON.stringify(domain),
     });
     return response.status == 409 ? await response.text() : null;
 }
@@ -63,17 +69,22 @@ function escapeHtml(text) {
     return el.innerHTML;
 }
 
+// The tail of a failed CLI run's log, escaped and scrollable.
+function cliLogHtml(text) {
+    return `<pre class="cli-log">${escapeHtml(text)}</pre>`;
+}
+
 // Resolve the subset geopackage for the forcings/configure steps: from the
-// output directory when one is set, otherwise from the selected basin id.
+// output directory when one is set, otherwise from the selected domain.
 // Alerts and returns null if neither yields a usable geopackage.
 async function resolveGpkg(action) {
     const outputDir = getOutputDir();
     if (outputDir) {
         return gpkgForOutputDir(outputDir);
     }
-    const catId = requireBasinId(action);
-    if (!catId) return null;
-    const gpkg = await existingSubsetPath(catId);
+    const domain = requireDomain(action);
+    if (!domain) return null;
+    const gpkg = await existingSubsetPath(domain);
     if (!gpkg) {
         alert("No existing geopackage found. Create a subset first.");
         return null;
@@ -88,11 +99,11 @@ function setStepButtonsDisabled(disabled) {
 }
 
 async function subset() {
-    const catId = requireBasinId("subsetting");
-    if (!catId) return;
+    const domain = requireDomain("subsetting");
+    if (!domain) return;
 
-    const existing = await existingSubsetPath(catId);
-    if (existing && !confirm("A geopackage already exists for that catchment. Overwrite?")) {
+    const existing = await existingSubsetPath(domain);
+    if (existing && !confirm("A geopackage already exists for that domain. Overwrite?")) {
         setStepOutput(`Subset canceled. Geopackage located at <code>${existing}</code>`);
         return;
     }
@@ -106,13 +117,14 @@ async function subset() {
         const response = await fetch("/subset", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ cat_id: [catId], subset_type: subsetType }),
+            body: JSON.stringify({ ...domain, subset_type: subsetType }),
         });
         const filename = await response.text();
+        if (!response.ok) throw new Error(filename);
         const seconds = ((performance.now() - started) / 1000).toFixed(2);
         setStepOutput(`Done in ${seconds} s<br><code>${filename}</code>`);
     } catch (error) {
-        setStepOutput(`Subset failed: ${error.message}`);
+        setStepOutput(`Subset failed: ${escapeHtml(error.message)}`);
     } finally {
         setStepButtonsDisabled(false);
     }
@@ -288,7 +300,7 @@ async function runNgiab() {
         populateOutputDirOptions();
         loadResults();
     } catch (error) {
-        setStepOutput(`Run failed: ${error.message}`);
+        setStepOutput(`Run failed:${cliLogHtml(error.message)}`);
     } finally {
         setStepButtonsDisabled(false);
     }
@@ -411,8 +423,7 @@ async function runWorkflow() {
         loadResults();
     })
     .catch(error => {
-        outputBox.innerHTML =
-            "❌ Workflow failed.<br>" + error.message;
+        outputBox.innerHTML = "❌ Workflow failed." + cliLogHtml(error.message);
     })
     .finally(() => {
         clearInterval(elapsedTimer);

@@ -816,3 +816,17 @@ body {
 .model-messages.error {
   color: var(--color-error);
 }
+
+/* Tail of a failed CLI run's output */
+.cli-log {
+  max-height: 240px;
+  overflow: auto;
+  margin-top: 6px;
+  padding: 6px 8px;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 0.7rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--color-base-100);
+  border-radius: 6px;
+}

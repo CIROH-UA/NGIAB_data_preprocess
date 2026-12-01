@@ -25,6 +25,7 @@ from data_processing.dataset_utils import save_and_clip_dataset
 from data_processing.datasets import load_aorc_zarr, load_v3_retrospective_zarr
 from data_processing.file_paths import FilePaths
 from data_processing.forcings import create_forcings
+from data_processing.gpkg_utils import get_cat_from_gage_id
 from data_processing.subset import subset
 from flask import Blueprint, Response, jsonify, render_template, request
 from flask_sock import Sock
@@ -85,12 +86,29 @@ def validate_models_endpoint():
     return jsonify({"models": models, "warnings": warnings}), 200
 
 
+def resolve_domain(data: dict) -> tuple[str, str]:
+    """The catchment to subset from and the run folder name for a request's
+    {input_feature, input_type}, following the CLI: a gage subsets from the
+    catchment it sits in, into a folder named gage-<id>."""
+    feature = str(data.get("input_feature", "")).strip()
+    if data.get("input_type") == "gage":
+        digits = "".join(ch for ch in feature if ch.isdigit())
+        if not digits:
+            raise ValueError(f"'{feature}' isn't a gage ID")
+        return get_cat_from_gage_id(digits), f"gage-{digits}"
+    if not feature.startswith("cat-"):
+        raise ValueError(f"'{feature}' isn't a catchment ID like cat-2739307")
+    return feature, feature
+
+
 @main.route("/subset_check", methods=["POST"])
 def subset_check():
-    cat_ids = list(json.loads(request.data.decode("utf-8")))
-    logger.info(cat_ids)
-    subset_name = cat_ids[0]
-    run_paths = FilePaths(subset_name)
+    # body: {input_feature, input_type}; 409 with the path if a subset exists
+    data = json.loads(request.data.decode("utf-8"))
+    folder = data.get("input_feature", "")
+    if data.get("input_type") == "gage":
+        folder = "gage-" + "".join(ch for ch in folder if ch.isdigit())
+    run_paths = FilePaths(folder)
     if run_paths.geopackage_path.exists():
         return str(run_paths.geopackage_path), 409
     else:
@@ -99,24 +117,24 @@ def subset_check():
 
 @main.route("/subset", methods=["POST"])
 def subset_selection():
-    # body: JSON.stringify({ 'cat_id': [cat_id], 'subset_type': subset_type})
+    # body: {input_feature, input_type, subset_type}
     data = json.loads(request.data.decode("utf-8"))
-    cat_ids = data.get("cat_id")
-    subset_type = data.get("subset_type")
-    logger.info(cat_ids)
-    logger.info(subset_type)
-    subset_name = cat_ids[0]
+    try:
+        cat_id, folder = resolve_domain(data)
+    except (ValueError, IndexError) as exc:
+        return str(exc), 400
+    logger.info("Subsetting %s into %s (%s)", cat_id, folder, data.get("subset_type"))
 
-    run_paths = FilePaths(subset_name)
-    if subset_type == "nexus":
-        subset(cat_ids, output_gpkg_path=run_paths.geopackage_path, override_gpkg=True)
-    else:
-        subset(
-            cat_ids,
-            output_gpkg_path=run_paths.geopackage_path,
-            include_outlet=False,
-            override_gpkg=True,
-        )
+    run_paths = FilePaths(folder)
+    # Like the CLI, gages subset from their catchment without the downstream
+    # nexus, so the gage sits at the outlet.
+    include_outlet = data.get("subset_type") == "nexus" and data.get("input_type") != "gage"
+    subset(
+        [cat_id],
+        output_gpkg_path=run_paths.geopackage_path,
+        include_outlet=include_outlet,
+        override_gpkg=True,
+    )
     return str(run_paths.geopackage_path), 200
 
 
@@ -306,6 +324,14 @@ def catchment_location():
     return jsonify({"cat_id": cat_id, "bounds": bounds}), 200
 
 
+# Failures ngiab_data_cli logs without exiting non-zero.
+CLI_FAILURE_MESSAGES = (
+    "Next Gen run failed.",
+    "Docker is not running",
+    "No upstream catchments found.",
+)
+
+
 # Run the complete workflow by translating UI selections into the existing CLI command.
 @main.route("/run_cli", methods=["POST"])
 def run_cli():
@@ -364,12 +390,16 @@ def run_cli():
             }
         ), 500
 
-    combined_output = f"{result.stdout}\n{result.stderr}".lower()
-    if result.returncode != 0 or "not found" in combined_output or "error" in combined_output:
+    # The CLI exits non-zero when a step raises, but only logs these failures,
+    # so look for them too. Don't scan for words like "error" in general: a
+    # successful NGIAB run prints plenty of them.
+    combined_output = f"{result.stdout}\n{result.stderr}"
+    if result.returncode != 0 or any(m in combined_output for m in CLI_FAILURE_MESSAGES):
+        tail = "\n".join(combined_output.strip().splitlines()[-40:])
         return jsonify(
             {
                 "status": "failed",
-                "error": result.stderr or result.stdout,
+                "error": tail,
                 "command": " ".join(cmd),
             }
         ), 500
@@ -396,7 +426,7 @@ def run_cli():
 # output, newest first, for the results viewer's folder picker.
 @main.route("/output_dirs", methods=["GET"])
 def output_dirs():
-    root = FilePaths.root_output_dir()
+    root = FilePaths._root_output_dir()
     runs = [d for d in root.glob("*/outputs/troute") if any(d.glob("*.nc"))]
     runs.sort(key=lambda d: d.stat().st_mtime, reverse=True)
     return jsonify([str(d.parent.parent) for d in runs]), 200
@@ -463,9 +493,7 @@ def troute_output():
 
             da = ds[variable]
             if set(da.dims) != {"feature_id", "time"}:
-                return jsonify(
-                    {"error": f"Unexpected dimensions {da.dims} for '{variable}'"}
-                ), 500
+                return jsonify({"error": f"Unexpected dimensions {da.dims} for '{variable}'"}), 500
 
             # Read straight to a contiguous float32 matrix so the working set is
             # half of the usual float64 and reshape below stays zero-copy.
