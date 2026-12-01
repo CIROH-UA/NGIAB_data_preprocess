@@ -40,7 +40,7 @@ function updateCliPrefix() {
   const usePip = document.getElementById("runcmd-toggle").checked;
   document.getElementById("cli-prefix").textContent = usePip
     ? "python -m ngiab_data_cli"
-    : "uvx --from ngiab_data_preprocess cli";
+    : "uvx ngiab-prep";
 }
 
 // Rebuild the CLI command preview from the current form state.
