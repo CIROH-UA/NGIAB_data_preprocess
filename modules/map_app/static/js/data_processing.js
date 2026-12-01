@@ -272,20 +272,24 @@ async function runNgiab() {
     const times = requireTimes();
     if (!times) return;
 
-    // Prefer the shared output directory; fall back to the selected id. The
-    // run folders are named cat-<id> or gage-<id>, so the input feature and
-    // type can be recovered from a folder name.
+    // Prefer the shared output directory, which is passed to the CLI as -o so
+    // the run happens in that folder. The domain comes from its name when it
+    // follows the cat-<id>/gage-<id> convention, otherwise from the selected
+    // id (e.g. for vpu-01 or a custom --output_name folder).
     let inputFeature, inputType;
     const outputDir = getOutputDir();
-    if (outputDir) {
-        const name = outputDir.replace(/\/+$/, "").split("/").pop();
-        if (name.startsWith("gage-")) {
-            inputType = "gage";
-            inputFeature = name.slice("gage-".length);
-        } else {
-            inputType = "basin";
-            inputFeature = name;
-        }
+    const name = outputDir.replace(/\/+$/, "").split("/").pop();
+    if (/^gage-\d+$/.test(name)) {
+        inputType = "gage";
+        inputFeature = name.slice("gage-".length);
+    } else if (/^cat-\d+$/.test(name)) {
+        inputType = "basin";
+        inputFeature = name;
+    } else if (outputDir) {
+        const domain = requireDomain(`running ${name}, whose folder name isn't cat-<id> or gage-<id>`);
+        if (!domain) return;
+        inputFeature = domain.input_feature;
+        inputType = domain.input_type;
     } else {
         inputFeature = getSelectedIdentifier();
         if (!inputFeature) {
@@ -304,6 +308,7 @@ async function runNgiab() {
             body: JSON.stringify({
                 input_feature: inputFeature,
                 input_type: inputType,
+                output_dir: outputDir || undefined,
                 start_time: times.startTime,
                 end_time: times.endTime,
                 // Used if --run has to build a missing realization first.

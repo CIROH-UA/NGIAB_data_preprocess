@@ -386,6 +386,13 @@ def run_cli():
             return jsonify({"error": f"Unknown subset_type: {subset_type}"}), 400
         cmd += ["--subset_type", subset_type]
 
+    # Run in an explicit folder (the Output Directory panel) instead of
+    # <root>/<input id>.
+    requested_dir = str(data.get("output_dir") or "").strip()
+    if requested_dir:
+        requested_dir = str(Path(requested_dir).expanduser().resolve())
+        cmd += ["-o", requested_dir]
+
     cmd += ["--start", data["start_time"].split("T")[0]]
     cmd += ["--end", data["end_time"].split("T")[0]]
 
@@ -449,7 +456,7 @@ def run_cli():
         else input_feature
     )
 
-    output_dir = FilePaths(output_name).output_dir
+    output_dir = Path(requested_dir) if requested_dir else FilePaths(output_name).output_dir
 
     return jsonify(
         {
