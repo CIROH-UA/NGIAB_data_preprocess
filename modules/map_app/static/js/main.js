@@ -130,11 +130,8 @@ function initMap() {
   maplibregl.addProtocol("pmtiles", protocol.tile);
   maplibregl.setWorkerCount(4);
 
-  // Match the basemap to the browser color scheme.
-  const colorScheme = window.matchMedia?.("(prefers-color-scheme: dark)").matches
-    ? "dark"
-    : "light";
-  const styleUrl = `https://communityhydrofabric.com/map/styles/${colorScheme}-base.json`;
+  // Same basemap as the datastream viewer.
+  const styleUrl = "https://tiles.openfreemap.org/styles/liberty";
 
   map = new maplibregl.Map({
     container: "map",
@@ -225,8 +222,13 @@ function updateUpstreamHighlight() {
   }
 }
 
+// USGS site number of a gage feature; its hl_uri is "gages-<site>".
+function gageSiteNumber(feature) {
+  return String(feature.properties.hl_uri).replace(/^gages-/, "");
+}
+
 function onGageClick(e) {
-  const gageId = e.features[0].properties.hl_link;
+  const gageId = gageSiteNumber(e.features[0]);
   setWorkflowInput("gage", gageId);
 
   const usgsUrl = `https://waterdata.usgs.gov/monitoring-location/${gageId}`;
@@ -251,7 +253,7 @@ function onGageMouseEnter(e) {
 
   gageHoverPopup
     .setLngLat(coordinates)
-    .setHTML(`${e.features[0].properties.hl_uri}<br> click to select gage`)
+    .setHTML(`Gage ${gageSiteNumber(e.features[0])}<br> click to select gage`)
     .addTo(map);
 }
 

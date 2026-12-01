@@ -4,14 +4,41 @@
 // Legacy filter that matches nothing: an empty "any" is always false.
 const HIDDEN_FILTER = ["any"];
 
-function updateIncomingStyle(previousStyle, nextStyle) {
-  // Resolve theme colors from the page so map layers match the UI palette.
-  const computedStyle = getComputedStyle(document.documentElement);
-  const cssColor = (name, fallback) =>
-    computedStyle.getPropertyValue(name).trim() || fallback;
+// Flowpaths paint shared with the datastream viewer
+// (https://github.com/JoshCu/datastream_viewer, src/map/flowpathstyle.js):
+// widths follow stream order when zoomed out and the channel's true width
+// (widthcm) when zoomed in.
+const BASE_FLOWPATH_PAINT = {
+  "line-color": "rgb(0, 119, 187)",
+  "line-width": [
+    "interpolate", ["exponential", 2], ["zoom"],
+    // low zoom: purely cartographic, by order
+    4, ["interpolate", ["exponential", 1.6], ["get", "order"], 1, 0.3, 8, 3],
+    8, ["max",
+         ["interpolate", ["exponential", 1.6], ["get", "order"], 1, 0.6, 8, 5],
+         ["*", ["coalesce", ["get", "widthcm"], 0], 0.0000327]],
+    12, ["max",
+         ["interpolate", ["exponential", 1.6], ["get", "order"], 1, 1, 8, 7],
+         ["*", ["coalesce", ["get", "widthcm"], 0], 0.000523]],
+    // high zoom: true ground width, with a 1px floor
+    16, ["max", 1, ["*", ["coalesce", ["get", "widthcm"], 0], 0.00837]],
+    22, ["max", 1, ["*", ["coalesce", ["get", "widthcm"], 0], 0.536]],
+  ],
+  // Fade orders in progressively instead of popping
+  "line-opacity": [
+    "interpolate", ["linear"], ["zoom"],
+    1.3, 0,
+    3,   ["step", ["get", "order"], 0, 6, 1],   // order 6+
+    5,   ["step", ["get", "order"], 0, 4, 1],   // order 4+
+    6,   ["step", ["get", "order"], 0, 3, 1],   // order 3+
+    7,   ["step", ["get", "order"], 0, 2, 1],   // order 2+
+    8,   1,                                      // order 1
+  ],
+};
 
-  const upstream_index_url = "https://communityhydrofabric.com/map/only_geometry/upstream_index/";
+function updateIncomingStyle(previousStyle, nextStyle) {
   const s3_url = "https://communityhydrofabric.s3.us-east-1.amazonaws.com/map/";
+  const upstream_index_url = s3_url + "only_geometry/upstream_index/";
 
   const hydrofabric_map_data = {
     sources: {
@@ -23,10 +50,10 @@ function updateIncomingStyle(previousStyle, nextStyle) {
         type: "vector",
         url: "pmtiles://" + upstream_index_url + "divides.pmtiles",
       },
-      // merged.pmtiles still provides the gage locations (hl_* properties)
-      "hydrofabric": {
+      // Gage points: hl_uri is "gages-<site>", id is the flowpath it sits on.
+      "gages": {
         type: "vector",
-        url: "pmtiles://" + s3_url + "merged.pmtiles",
+        url: "pmtiles://" + s3_url + "pmtiles/gages.pmtiles",
       },
       "camels_basins": {
         type: "vector",
@@ -49,27 +76,11 @@ function updateIncomingStyle(previousStyle, nextStyle) {
         "source-layer": "flowpaths",
         layout: {
           "line-cap": "round",
+          "line-join": "round",
+          // draw big rivers on top of small tributaries
+          "line-sort-key": ["get", "order"],
         },
-        paint: {
-          "line-width": [
-            "interpolate",
-            ["exponential", 1.6],
-            ["get", "order"],
-            1,
-            1,
-            8,
-            6,
-          ],
-          "line-color": [
-            "interpolate",
-            ["linear"],
-            ["zoom"],
-            1.3,
-            "rgba(0, 119, 187, 0)",
-            5,
-            "rgba(0, 119, 187, 1)",
-          ],
-        },
+        paint: { ...BASE_FLOWPATH_PAINT },
       },
       {
         // Invisible fat overlay of the flowpaths, so hovering thin lines is
@@ -146,7 +157,7 @@ function updateIncomingStyle(previousStyle, nextStyle) {
         filter: HIDDEN_FILTER,
         paint: {
           "line-width": 1,
-          "line-color": cssColor("--color-base-content", "#888888"),
+          "line-color": "#555555",
         },
       },
       {
@@ -157,21 +168,26 @@ function updateIncomingStyle(previousStyle, nextStyle) {
         filter: HIDDEN_FILTER,
         paint: {
           "line-width": 1,
-          "line-color": cssColor("--color-warning", "#ffaa00"),
+          "line-color": "#ff8800",
         },
       },
       {
         id: "conus_gages",
         type: "circle",
-        source: "hydrofabric",
-        "source-layer": "conus_gages",
+        source: "gages",
+        "source-layer": "gages",
         filter: HIDDEN_FILTER,
         paint: {
           "circle-radius": {
             stops: [[3, 2], [11, 5]],
           },
-          "circle-color": cssColor("--color-base-content", "#c8c8c8"),
+          "circle-color": "#1a1a2e",
+          "circle-stroke-color": "#ffffff",
+          "circle-stroke-width": 1,
           "circle-opacity": {
+            stops: [[3, 0], [9, 1]],
+          },
+          "circle-stroke-opacity": {
             stops: [[3, 0], [9, 1]],
           },
         },

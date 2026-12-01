@@ -164,6 +164,8 @@ function showResults() {
 // ---------------------------------------------------------------------------
 
 const FLOWPATH_FEATURE = { source: "flowpaths", sourceLayer: "flowpaths" };
+// Flowpaths paint properties the results override, restored on clear.
+const RESULT_PAINT_PROPS = ["line-color", "line-width", "line-opacity"];
 
 // This feature's value at the current timestep; -9999 (the t-route fill value,
 // also used when no state is set) marks missing data.
@@ -219,14 +221,15 @@ function applyResultsPaint() {
   const data = resultsData();
 
   if (!resultsState.originalPaint) {
-    resultsState.originalPaint = {
-      "line-color": map.getPaintProperty("flowpaths", "line-color"),
-      "line-width": map.getPaintProperty("flowpaths", "line-width"),
-    };
+    resultsState.originalPaint = Object.fromEntries(
+      RESULT_PAINT_PROPS.map((prop) => [prop, map.getPaintProperty("flowpaths", prop)])
+    );
   }
 
   map.setPaintProperty("flowpaths", "line-color", resultColorExpression(data));
   map.setPaintProperty("flowpaths", "line-width", resultWidthExpression(data));
+  // The basemap fades small streams out when zoomed out; results show them all.
+  map.setPaintProperty("flowpaths", "line-opacity", 1);
 }
 
 function updateFeatureStates() {
@@ -261,8 +264,9 @@ function clearResults() {
 
   map.removeFeatureState(FLOWPATH_FEATURE);
   if (resultsState.originalPaint) {
-    map.setPaintProperty("flowpaths", "line-color", resultsState.originalPaint["line-color"]);
-    map.setPaintProperty("flowpaths", "line-width", resultsState.originalPaint["line-width"]);
+    for (const [prop, value] of Object.entries(resultsState.originalPaint)) {
+      map.setPaintProperty("flowpaths", prop, value);
+    }
     resultsState.originalPaint = null;
   }
 
