@@ -152,10 +152,16 @@ def make_forcings_progress_file():
 
 
 # Returns the forcings completion percentage, or None while the total is unknown
-# (still downloading).
+# (still downloading). Raises ForcingsFailed if the run recorded an error.
+class ForcingsFailed(Exception):
+    pass
+
+
 def read_forcings_percent(progress_file: Path):
     with open(progress_file, "r") as f:
         forcings_progress = json.load(f)
+    if forcings_progress.get("error"):
+        raise ForcingsFailed(forcings_progress["error"])
     try:
         return int((forcings_progress["steps_completed"] / forcings_progress["total_steps"]) * 100)
     except ZeroDivisionError:
@@ -164,7 +170,8 @@ def read_forcings_percent(progress_file: Path):
 
 # Push forcings progress to the client instead of being polled. The client
 # sends the progress file path, then receives a percentage (or "NaN" while
-# downloading) a few times a second until the run completes.
+# downloading) a few times a second until the run completes, or "ERROR: <msg>"
+# if it fails.
 @sock.route("/ws/forcings_progress")
 def forcings_progress_ws(ws):
     progress_file = Path(json.loads(ws.receive()))
@@ -173,6 +180,9 @@ def forcings_progress_ws(ws):
     while True:
         try:
             percent = read_forcings_percent(progress_file)
+        except ForcingsFailed as exc:
+            ws.send(f"ERROR: {exc}")
+            return
         except (FileNotFoundError, json.JSONDecodeError):
             percent = None
         message = "NaN" if percent is None else str(percent)
@@ -200,9 +210,21 @@ def download_forcings(data_source, start_time, end_time, paths):
     return cached_data
 
 
+# Record a failure in the progress file so the progress websocket reports it
+# and stops polling.
+def record_forcings_error(paths, error):
+    paths.forcing_progress_file.parent.mkdir(parents=True, exist_ok=True)
+    with open(paths.forcing_progress_file, "w") as f:
+        json.dump({"total_steps": 0, "steps_completed": 0, "error": str(error)}, f)
+
+
 def compute_forcings(cached_data, paths):
-    # Pass the full path so forcings land in the selected folder, not <root>/<name>.
-    create_forcings(cached_data, str(paths.output_dir))  # type: ignore
+    try:
+        # Pass the full path so forcings land in the selected folder, not <root>/<name>.
+        create_forcings(cached_data, str(paths.output_dir))  # type: ignore
+    except Exception as exc:  # pylint: disable=broad-except
+        logger.exception("Forcing generation failed")
+        record_forcings_error(paths, exc)
 
 
 @main.route("/forcings", methods=["POST"])
@@ -216,7 +238,12 @@ def get_forcings():
     start_time = datetime.strptime(data["start_time"], "%Y-%m-%dT%H:%M")
     end_time = datetime.strptime(data["end_time"], "%Y-%m-%dT%H:%M")
 
-    cached_data = download_forcings(data_source, start_time, end_time, paths)
+    try:
+        cached_data = download_forcings(data_source, start_time, end_time, paths)
+    except Exception as exc:  # pylint: disable=broad-except
+        logger.exception("Forcing download failed")
+        record_forcings_error(paths, exc)
+        return str(exc), 500
     # threading implemented so that main process can periodically poll progress file
     thread = threading.Thread(target=compute_forcings, args=(cached_data, paths))
     thread.start()

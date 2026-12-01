@@ -138,9 +138,13 @@ function updateProgressBar(percent) {
 }
 
 // Update the forcings UI from one progress message ("NaN" while downloading,
-// otherwise a percentage). Calls done() when the run completes.
+// "ERROR: <msg>" on failure, otherwise a percentage). Calls done() when the
+// run completes or fails.
 function handleForcingsProgress(data, done) {
-    if (data == "NaN") {
+    if (data.startsWith("ERROR: ")) {
+        done();
+        forcingsFailed(data.slice("ERROR: ".length));
+    } else if (data == "NaN") {
         setStepOutput("Downloading data...");
         document.getElementById('bar-text').textContent = "Downloading...";
         document.getElementById('bar').style.animation = "indeterminateAnimation 1s infinite linear";
@@ -158,12 +162,22 @@ function handleForcingsProgress(data, done) {
     }
 }
 
-// Progress is pushed over a websocket until the run completes.
+// Show a forcings failure and stop the progress animation.
+function forcingsFailed(message) {
+    const bar = document.getElementById('bar');
+    bar.style.animation = "none";
+    document.getElementById('bar-text').textContent = "Failed";
+    setStepOutput(`Forcings failed:${cliLogHtml(message)}`);
+}
+
+// Progress is pushed over a websocket until the run completes or fails.
+// Returns the socket so the caller can close it if the request fails.
 function pollForcingsProgress(progressFile) {
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = new WebSocket(`${protocol}//${location.host}/ws/forcings_progress`);
     ws.onopen = () => ws.send(JSON.stringify(progressFile));
     ws.onmessage = (event) => handleForcingsProgress(event.data, () => ws.close());
+    return ws;
 }
 
 async function forcings() {
@@ -179,15 +193,18 @@ async function forcings() {
     setStepOutput("Generating forcings...");
     document.getElementById("progress").classList.add("active");
     updateProgressBar(0);
+    let progressSocket = null;
     try {
         const progressResponse = await fetch("/make_forcings_progress_file", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(gpkg),
         });
-        pollForcingsProgress(await progressResponse.text());
+        const progressFile = await progressResponse.text();
+        if (!progressResponse.ok) throw new Error(progressFile);
+        progressSocket = pollForcingsProgress(progressFile);
 
-        await fetch("/forcings", {
+        const response = await fetch("/forcings", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -197,8 +214,12 @@ async function forcings() {
                 source: source,
             }),
         });
+        if (!response.ok) {
+            throw new Error((await response.text()) || `server returned ${response.status}`);
+        }
     } catch (error) {
-        setStepOutput(`Forcings failed: ${error.message}`);
+        progressSocket?.close();
+        forcingsFailed(error.message);
     } finally {
         setStepButtonsDisabled(false);
     }
