@@ -18,6 +18,7 @@
     <script src="https://cdn.jsdelivr.net/npm/apache-arrow@17.0.0/Arrow.es2015.min.js"></script>
     <script src="{{ url_for('static', filename='js/map_layers.js') }}"></script>
     <script src="{{ url_for('static', filename='js/main.js' ) }}"></script>
+    <script src="{{ url_for('static', filename='js/domain_search.js') }}"></script>
     <script>
       // Check local storage first, then fall back to system preference
       // const storedTheme = localStorage.getItem('theme');
@@ -51,7 +52,7 @@
                         type="text"
                         id="workflow-input"
                         class="input join-item w-full"
-                        placeholder="e.g. cat-2739307">
+                        placeholder="cat-2739307, gage no. or name">
                     <label class="join-item gage-toggle" for="gage-checkbox">
                         <input type="checkbox" id="gage-checkbox" class="checkbox checkbox-sm">
                         Gage
@@ -202,7 +203,7 @@
                         <select id="results-palette" class="select select-sm">
                             <option value="ice-fire">Ice &amp; Fire</option>
                             <option value="viridis">Viridis</option>
-                            <option value="warming">Global Warming</option>
+                            <option value="warming">lava</option>
                         </select>
                     </div>
 

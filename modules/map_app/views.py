@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -12,6 +13,7 @@ import geopandas as gpd
 import numpy as np
 import pyarrow as pa
 import pyarrow.ipc as ipc
+import pyproj
 import xarray as xr
 from data_processing.create_configs import create_modular_configs
 from data_processing.create_realization import create_modular_realization
@@ -218,6 +220,35 @@ def gage_location():
             "lat": point.y,
         }
     ), 200
+
+
+# Bounding box (lon/lat) of a catchment, for the domain search box. Uses the
+# divides rtree index, so it's a single indexed lookup in the hydrofabric.
+@main.route("/catchment_location", methods=["POST"])
+def catchment_location():
+    data = json.loads(request.data.decode("utf-8"))
+    digits = "".join(ch for ch in str(data.get("cat_id", "")) if ch.isdigit())
+    if not digits:
+        return jsonify({"error": "Missing catchment ID"}), 400
+    cat_id = f"cat-{int(digits)}"
+
+    hydrofabric_path = FilePaths.conus_hydrofabric
+    if not hydrofabric_path.exists():
+        return jsonify({"error": f"Hydrofabric not found at {hydrofabric_path}"}), 404
+
+    with sqlite3.connect(hydrofabric_path) as con:
+        row = con.execute(
+            """SELECT r.minx, r.miny, r.maxx, r.maxy
+               FROM divides d JOIN rtree_divides_geom r ON d.fid = r.id
+               WHERE d.divide_id = ?""",
+            (cat_id,),
+        ).fetchone()
+    if row is None:
+        return jsonify({"error": f"{cat_id} not found"}), 404
+
+    to_wgs84 = pyproj.Transformer.from_crs("EPSG:5070", "EPSG:4326", always_xy=True)
+    bounds = to_wgs84.transform_bounds(*row)
+    return jsonify({"cat_id": cat_id, "bounds": bounds}), 200
 
 
 # Run the complete workflow by translating UI selections into the existing CLI command.

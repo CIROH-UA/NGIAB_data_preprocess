@@ -31,8 +31,8 @@ function setWorkflowInput(inputType, value) {
 
 function updateWorkflowInputPlaceholder() {
   document.getElementById("workflow-input").placeholder = isGageInput()
-    ? "e.g. 01646500"
-    : "e.g. cat-2739307";
+    ? "01646500 or gage name"
+    : "cat-2739307, gage no. or name";
   updateCliCommand();
 }
 
@@ -89,10 +89,21 @@ async function copyCliCommand() {
   }
 }
 
-// Zoom to the gage id in the workflow input and drop a marker on it.
-async function zoomToGage() {
+function placeGageMarker(gageId, coordinates) {
+  selectedGageMarker?.remove();
+  selectedGageMarker = new maplibregl.Marker()
+    .setLngLat(coordinates)
+    .setPopup(new maplibregl.Popup().setHTML(`Gage ${gageId}`))
+    .addTo(map);
+  map.flyTo({ center: coordinates, zoom: 10, essential: true });
+}
+
+// Zoom to the gage id in the workflow input and drop a marker on it, at its
+// hydrofabric location. Resolves true if the hydrofabric has the gage; if it
+// doesn't and `fallback` ([lon, lat]) is given, the marker goes there instead.
+async function zoomToGage(fallback) {
   const gageId = document.getElementById("workflow-input").value.trim();
-  if (!gageId) return;
+  if (!gageId) return false;
 
   try {
     const response = await fetch("/gage_location", {
@@ -102,23 +113,49 @@ async function zoomToGage() {
     });
     const data = await response.json();
 
-    if (!response.ok) {
-      console.error(data.error);
-      return;
+    if (response.ok) {
+      placeGageMarker(data.gage_id, [data.lon, data.lat]);
+      return true;
     }
-
-    const coordinates = [data.lon, data.lat];
-
-    selectedGageMarker?.remove();
-    selectedGageMarker = new maplibregl.Marker()
-      .setLngLat(coordinates)
-      .setPopup(new maplibregl.Popup().setHTML(`Gage ${data.gage_id}`))
-      .addTo(map);
-
-    map.flyTo({ center: coordinates, zoom: 10, essential: true });
+    console.error(data.error);
   } catch (error) {
     console.error("Error zooming to gage:", error);
   }
+  if (fallback) placeGageMarker(gageId, fallback);
+  return false;
+}
+
+// Zoom to a catchment ("cat-123") and select it as if it had been clicked.
+// Resolves false if the hydrofabric doesn't have it.
+async function zoomToCatchment(catId) {
+  const response = await fetch("/catchment_location", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ cat_id: catId }),
+  });
+  if (!response.ok) {
+    console.error((await response.json()).error);
+    return false;
+  }
+  const { bounds } = await response.json();
+  const [minX, minY, maxX, maxY] = bounds;
+  map.fitBounds([[minX, minY], [maxX, maxY]], { padding: 80, maxZoom: 12 });
+
+  // Once its tiles are in, highlight it and its upstreams like a click would.
+  const num = Number(catId.replace(/^cat-/, ""));
+  map.once("moveend", () => {
+    map.once("idle", () => {
+      const divide = map.querySourceFeatures("divides", {
+        sourceLayer: "divides",
+        filter: ["==", ["id"], num],
+      })[0];
+      // Selection is disabled while t-route results are painted, as for clicks.
+      if (divide && !resultsState.originalPaint) {
+        selectDivide(divide, { lng: (minX + maxX) / 2, lat: (minY + maxY) / 2 });
+      }
+    });
+  });
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -173,15 +210,18 @@ function onDivideClick(e) {
   // Selection is disabled while t-route results are painted on the flowpaths.
   if (resultsState.originalPaint) return;
   if (!e.features?.length) return;
-  const divide = e.features[0];
+  selectDivide(e.features[0], e.lngLat);
+}
 
+// Select a divide feature (clicked or searched for) and highlight its upstreams.
+function selectDivide(divide, lngLat) {
   // The divide's outlet flowpath (toid) carries the wider upstream range used
   // for nexus subsetting.
   const outletFlowpath = queryFlowpath(divide.properties.toid);
 
   lastClickedDivide = {
     catId: `cat-${divide.id}`,
-    lngLat: e.lngLat,
+    lngLat,
     upstreamId: divide.properties.upstream_id,
     numUpstreams: divide.properties.num_upstreams,
     outlet: outletFlowpath && {
@@ -351,6 +391,7 @@ function initWorkflowForm() {
   on("workflow-input", "change", () => {
     if (isGageInput()) zoomToGage();
   });
+  initDomainSearch(document.getElementById("workflow-input"));
 
   // Recompute the upstream highlight when the subset type changes.
   on("radio-nexus", "change", updateUpstreamHighlight);
