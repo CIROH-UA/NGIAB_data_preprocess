@@ -1,8 +1,8 @@
 import logging
-import multiprocessing
 import os
 
 from dask.distributed import Client
+from dask.system import CPU_COUNT
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +23,9 @@ def _env_positive_int(name, default):
 
 # Downloading forcings is I/O bound, so by default use a few worker processes
 # with many threads each: a quarter of the CPUs as workers (at least one).
-_n_workers = _env_positive_int("NGIAB_DASK_WORKERS", max(1, multiprocessing.cpu_count() // 4))
+# dask.system.CPU_COUNT respects cgroup CPU quotas and affinity, unlike
+# multiprocessing.cpu_count(), so containers aren't oversubscribed.
+_n_workers = _env_positive_int("NGIAB_DASK_WORKERS", max(1, CPU_COUNT // 4))
 _threads_per_worker = _env_positive_int("NGIAB_DASK_THREADS", 16)
 
 
