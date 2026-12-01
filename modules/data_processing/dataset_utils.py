@@ -215,6 +215,14 @@ def save_dataset(
     logger.info("For more detailed progress, see the Dask dashboard http://localhost:8787/status")
     progress(future)
     wait(future)
+    try:
+        # wait()/progress() return even if the task failed; result() re-raises the error so a
+        # partially written store is never promoted to the cache.
+        future.result()
+    except Exception:
+        logger.error("Failed to write %s; discarding the partial store", temp_file_path)
+        shutil.rmtree(temp_file_path, ignore_errors=True)
+        raise
     if target_path.exists():
         shutil.rmtree(target_path)
     temp_file_path.rename(target_path)
