@@ -105,16 +105,38 @@
                     Model
                 </legend>
 
+                <!-- Each option's value is a model chain, in run order, as passed to --models. -->
                 <select id="model-select" class="select w-full">
-                    <option value="" selected>NOAH + CFE (Default)</option>
-                    <option value="lstm">LSTM Python</option>
-                    <option value="lstm_rust">LSTM Rust</option>
-                    <option value="dhbv2">dHBV2 MTS</option>
-                    <option value="dhbv2_daily">dHBV2 Daily</option>
-                    <option value="summa">SUMMA</option>
-                    <option value="snow17">SNOW17</option>
-                    <option value="sacsma">SAC-SMA</option>
+                    {% for label, chain in model_presets %}
+                    <option value="{{ chain | join(' ') }}"{% if loop.first %} selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                    <option value="custom">Custom chain…</option>
                 </select>
+
+                <div id="model-custom-row" hidden>
+                    <input
+                        type="text"
+                        id="model-custom"
+                        class="input w-full"
+                        list="model-name-options"
+                        spellcheck="false"
+                        autocomplete="off"
+                        placeholder="e.g. sloth nom cfe">
+                    <datalist id="model-name-options">
+                        {% for name in model_names %}<option value="{{ name }}">{% endfor %}
+                    </datalist>
+                    <p class="panel-hint">
+                        Models in run order, separated by spaces. Available:
+                        <code>{{ model_names | join(' ') }}</code>
+                    </p>
+                </div>
+
+                <label class="label cursor-pointer justify-start gap-2" for="routing-checkbox">
+                    <input type="checkbox" id="routing-checkbox" class="checkbox checkbox-sm" checked>
+                    Route streamflow with t-route
+                </label>
+
+                <div id="model-messages" class="model-messages" hidden></div>
             </fieldset>
 
             <!-- Run: complete workflow, or one step at a time -->

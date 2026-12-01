@@ -57,15 +57,93 @@ function updateCliCommand() {
 
   const startDate = document.getElementById("start-time").value.split("T")[0];
   const endDate = document.getElementById("end-time").value.split("T")[0];
-  const model = document.getElementById("model-select").value;
-
   let command = `-i ${workflowInput}`;
   if (isGageInput()) command += " --gage";
   command += ` -sfr --start ${startDate} --end ${endDate}`;
-  if (model) command += ` --${model}`;
+  const models = getSelectedModels();
+  if (models.length) command += ` --models ${models.join(" ")}`;
+  if (!isRoutingEnabled()) command += " --no-routing";
   command += " --run";
 
   document.getElementById("cli-command").textContent = command;
+}
+
+// ---------------------------------------------------------------------------
+// Model chain
+// ---------------------------------------------------------------------------
+
+// The models to couple, in run order (what the CLI's --models takes): the
+// chosen preset, or the custom chain typed in.
+function getSelectedModels() {
+  const select = document.getElementById("model-select");
+  const chain =
+    select.value === "custom" ? document.getElementById("model-custom").value : select.value;
+  return chain.split(/[\s,]+/).filter(Boolean);
+}
+
+function isRoutingEnabled() {
+  return document.getElementById("routing-checkbox").checked;
+}
+
+// Show validate_models warnings (or an unknown-model error) for the current
+// chain under the Model panel. Requests are sequenced so a slow reply for an
+// old chain can't overwrite a newer one.
+let modelCheckSeq = 0;
+async function checkModels() {
+  const seq = ++modelCheckSeq;
+  const messages = document.getElementById("model-messages");
+  const models = getSelectedModels();
+  if (!models.length) {
+    messages.hidden = true;
+    return;
+  }
+  let lines = [];
+  let isError = false;
+  try {
+    const response = await fetch("/validate_models", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ models, routing: isRoutingEnabled() }),
+    });
+    const data = await response.json();
+    isError = !response.ok;
+    lines = isError ? [data.error] : data.warnings;
+  } catch (error) {
+    console.error("Model validation failed:", error);
+  }
+  if (seq !== modelCheckSeq) return;
+  // textContent, not innerHTML: the error echoes the typed model names.
+  messages.replaceChildren(
+    ...lines.map((line) => Object.assign(document.createElement("div"), { textContent: line }))
+  );
+  messages.classList.toggle("error", isError);
+  messages.hidden = !lines.length;
+}
+
+function initModelPanel() {
+  const select = document.getElementById("model-select");
+  const custom = document.getElementById("model-custom");
+  let timer = null;
+
+  const onChange = () => {
+    updateCliCommand();
+    clearTimeout(timer);
+    timer = setTimeout(checkModels, 250);
+  };
+
+  select.addEventListener("change", () => {
+    const isCustom = select.value === "custom";
+    document.getElementById("model-custom-row").hidden = !isCustom;
+    // Start a custom chain from the last preset, so it's easy to tweak.
+    if (isCustom && !custom.value) {
+      custom.value = select.options[Math.max(0, select.dataset.lastPreset ?? 0)].value;
+      custom.focus();
+    }
+    if (!isCustom) select.dataset.lastPreset = select.selectedIndex;
+    onChange();
+  });
+  custom.addEventListener("input", onChange);
+  document.getElementById("routing-checkbox").addEventListener("change", onChange);
 }
 
 // Copy the full CLI command (prefix + arguments) to the clipboard.
@@ -384,7 +462,6 @@ function initWorkflowForm() {
 
   on("start-time", "change", updateCliCommand);
   on("end-time", "change", updateCliCommand);
-  on("model-select", "change", updateCliCommand);
   on("gage-checkbox", "change", updateWorkflowInputPlaceholder);
 
   on("workflow-input", "input", updateCliCommand);
@@ -404,6 +481,7 @@ function initWorkflowForm() {
 document.addEventListener("DOMContentLoaded", () => {
   initMap();
   initWorkflowForm();
+  initModelPanel();
   initLayerToggles();
   initToggleSwitches();
   initMapLegend();

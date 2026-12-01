@@ -790,3 +790,29 @@ body {
   color: var(--color-warning);
   opacity: 1;
 }
+
+/* Model panel: custom chain input and validate_models messages */
+#model-custom-row {
+  margin-top: 8px;
+}
+
+#model-custom-row .panel-hint {
+  margin: 6px 0 0;
+}
+
+#model-custom-row code {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 0.75rem;
+  word-break: break-word;
+}
+
+.model-messages {
+  margin-top: 6px;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--color-warning);
+}
+
+.model-messages.error {
+  color: var(--color-error);
+}

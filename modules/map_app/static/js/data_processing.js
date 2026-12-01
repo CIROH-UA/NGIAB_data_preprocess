@@ -55,6 +55,14 @@ function setStepOutput(html) {
     document.getElementById("step-output").innerHTML = html;
 }
 
+// For putting user-typed text (e.g. a custom model chain echoed back in an
+// error) into setStepOutput's HTML.
+function escapeHtml(text) {
+    const el = document.createElement("span");
+    el.textContent = text;
+    return el.innerHTML;
+}
+
 // Resolve the subset geopackage for the forcings/configure steps: from the
 // output directory when one is set, otherwise from the selected basin id.
 // Alerts and returns null if neither yields a usable geopackage.
@@ -192,21 +200,34 @@ async function configure() {
     const gpkg = await resolveGpkg("creating a realization");
     if (!gpkg) return;
 
+    const models = getSelectedModels();
     setStepButtonsDisabled(true);
     setStepOutput("Creating realization...");
     try {
-        await fetch("/realization", {
+        const response = await fetch("/realization", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
                 forcing_dir: gpkg,
                 start_time: times.startTime,
                 end_time: times.endTime,
+                models,
+                routing: isRoutingEnabled(),
             }),
         });
-        setStepOutput("Realization created");
+        if (!response.ok) {
+            const message = response.headers.get("Content-Type")?.includes("json")
+                ? (await response.json()).error
+                : `server returned ${response.status}`;
+            throw new Error(message);
+        }
+        const data = await response.json();
+        let output = `Realization created for ${data.models.join(" → ")}`;
+        if (!data.routing) output += " (t-route off)";
+        if (data.warnings.length) output += `<br>Warnings: ${data.warnings.join("; ")}`;
+        setStepOutput(output);
     } catch (error) {
-        setStepOutput(`Configure failed: ${error.message}`);
+        setStepOutput(`Configure failed: ${escapeHtml(error.message)}`);
     } finally {
         setStepButtonsDisabled(false);
     }
@@ -252,6 +273,9 @@ async function runNgiab() {
                 input_type: inputType,
                 start_time: times.startTime,
                 end_time: times.endTime,
+                // Used if --run has to build a missing realization first.
+                models: getSelectedModels(),
+                routing: isRoutingEnabled(),
                 steps: ["run"],
             }),
         });
@@ -334,7 +358,8 @@ async function runWorkflow() {
             start_time: times.startTime,
             end_time: times.endTime,
             source: document.getElementById("datasource-toggle").checked ? "aorc" : "nwm",
-            model: document.getElementById("model-select").value
+            models: getSelectedModels(),
+            routing: isRoutingEnabled()
         })
     })
     .then(async response => {

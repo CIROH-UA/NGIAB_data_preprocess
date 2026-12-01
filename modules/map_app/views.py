@@ -16,7 +16,11 @@ import pyarrow.ipc as ipc
 import pyproj
 import xarray as xr
 from data_processing.create_configs import create_modular_configs
-from data_processing.create_realization import create_modular_realization
+from data_processing.create_realization import (
+    MODEL_REGISTRY,
+    create_modular_realization,
+    validate_models,
+)
 from data_processing.dataset_utils import save_and_clip_dataset
 from data_processing.datasets import load_aorc_zarr, load_v3_retrospective_zarr
 from data_processing.file_paths import FilePaths
@@ -34,9 +38,51 @@ logger = logging.getLogger(__name__)
 LOG_FILE = Path.home() / ".ngiab" / "app.log"
 
 
+# Model chains offered in the Model panel, in the order the models run (the
+# same chains the CLI's --models takes). The first is the default, matching the
+# CLI's default when --models isn't given.
+MODEL_PRESETS = [
+    ("NOAH-OWP + CFE (Default)", ["sloth", "nom", "cfe"]),
+    ("NOAH-OWP + CASAM", ["sloth", "nom", "casam"]),
+    ("SNOW17 + NOAH-OWP + CFE", ["sloth", "snow17", "nom", "cfe"]),
+    ("SNOW17 + NOAH-OWP + SAC-SMA", ["snow17", "nom", "sac-sma"]),
+    ("LSTM Python", ["lstm"]),
+    ("LSTM Rust", ["lstm_rust"]),
+    ("dHBV2 MTS", ["dhbv2"]),
+    ("dHBV2 Daily", ["dhbv2_daily"]),
+    ("SUMMA", ["summa"]),
+]
+DEFAULT_MODELS = MODEL_PRESETS[0][1]
+
+
 @main.route("/")
 def index():
-    return render_template("index.html")
+    return render_template(
+        "index.html",
+        model_presets=MODEL_PRESETS,
+        model_names=list(MODEL_REGISTRY),
+    )
+
+
+def requested_models(data: dict) -> tuple[list[str], bool, list[str]]:
+    """The model chain and routing flag from a request body, and any
+    validate_models warnings. Raises ValueError for unknown models."""
+    models = data.get("models") or DEFAULT_MODELS
+    if isinstance(models, str):
+        models = models.split()
+    routing = bool(data.get("routing", True))
+    return models, routing, validate_models(models, routing)
+
+
+# Check a model chain without building anything, so the Model panel can show
+# dependency warnings as the user picks models.
+@main.route("/validate_models", methods=["POST"])
+def validate_models_endpoint():
+    try:
+        models, _, warnings = requested_models(json.loads(request.data.decode("utf-8")))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"models": models, "warnings": warnings}), 200
 
 
 @main.route("/subset_check", methods=["POST"])
@@ -158,22 +204,32 @@ def get_forcings():
 
 @main.route("/realization", methods=["POST"])
 def get_realization():
-    # body: JSON.stringify({'forcing_dir': forcing_dir, 'start_time': start_time, 'end_time': end_time}),
+    # body: {forcing_dir, start_time, end_time, models: [...], routing: bool}
     data = json.loads(request.data.decode("utf-8"))
     subset_gpkg = Path(data["forcing_dir"])
     output_folder = subset_gpkg.parent.parent.stem
     start_time = datetime.strptime(data["start_time"], "%Y-%m-%dT%H:%M")
     end_time = datetime.strptime(data["end_time"], "%Y-%m-%dT%H:%M")
+    try:
+        models, routing, warnings = requested_models(data)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    for warning in warnings:
+        logger.warning("Model configuration warning: %s", warning)
+
+    # Gage runs pick up calibrated parameters where they're available, as with
+    # the CLI's --gage.
+    gage_id = output_folder if output_folder.startswith("gage-") else None
     create_modular_realization(
-        output_folder, start_time, end_time, ["sloth", "nom", "cfe"], routing=True
+        output_folder, start_time, end_time, models, routing=routing, gage_id=gage_id
     )
     create_modular_configs(
         output_folder,
         start_time=start_time,
         end_time=end_time,
-        models=["sloth", "nom", "cfe"],
+        models=models,
     )
-    return "success", 200
+    return jsonify({"models": models, "routing": routing, "warnings": warnings}), 200
 
 
 @main.route("/gage_location", methods=["POST"])
@@ -273,10 +329,14 @@ def run_cli():
     if source:
         cmd += ["--source", source]
 
-    # Add the selected model flag when the user chooses a non-default realization.
-    model = data.get("model")
-    if model:
-        cmd.append(f"--{model}")
+    # The model chain to couple, and whether t-route runs after it.
+    try:
+        models, routing, _ = requested_models(data)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    cmd += ["--models", *models]
+    if not routing:
+        cmd.append("--no-routing")
 
     # Run the requested steps (the complete workflow by default).
     step_flags = {"subset": "-s", "forcings": "-f", "realization": "-r", "run": "--run"}
