@@ -130,11 +130,9 @@ def clip_dataset_to_zarr_bounds(
     time_chunks = geographic_bounds.chunks["time"]
     x_chunks = geographic_bounds.chunks["x"]
     y_chunks = geographic_bounds.chunks["y"]
-    # Take the chunk size from the unclipped dataset: for a small selection the clipped chunks
-    # can all be partial, so their max isn't the store's real chunk size.
-    time_max = max(dataset.chunks["time"])
-    x_max = max(dataset.chunks["x"])
-    y_max = max(dataset.chunks["y"])
+    time_max = max(time_chunks)
+    x_max = max(x_chunks)
+    y_max = max(y_chunks)
     original_starttime = geographic_bounds.time.values[0]
     chunk_bounds = dataset.sel(
         x=slice(bounds[0] - ((x_max - x_chunks[0]) * intervalx), bounds[2]),
