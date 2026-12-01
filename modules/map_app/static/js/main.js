@@ -257,7 +257,13 @@ function initMap() {
   // updateIncomingStyle merges the hydrofabric sources and layers into the basemap.
   map.setStyle(styleUrl, { transformStyle: updateIncomingStyle });
 
-  gageHoverPopup = new maplibregl.Popup({ closeButton: false, closeOnClick: false });
+  // Its own class so it stacks above the results flowpath tooltip.
+  gageHoverPopup = new maplibregl.Popup({
+    closeButton: false,
+    closeOnClick: false,
+    className: "gage-popup",
+    maxWidth: "320px",
+  });
 
   // Resolving a divide's outlet flowpath needs loaded tiles, so defer clicks
   // that land before the first full load.
@@ -359,24 +365,91 @@ function onGageClick(e) {
     .addTo(map);
 }
 
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
+const formatNumber = (value, digits = 0) =>
+  value.toLocaleString(undefined, { maximumFractionDigits: digits });
+const formatDate = (ms) => new Date(ms).toISOString().slice(0, 10);
+
+// Tooltip for a hydrofabric gage, filled out from the USGS site list (the
+// domain search's catalog) when it has the site.
+function gageTooltipHtml(feature) {
+  const site = gageSiteNumber(feature);
+  const info = DomainSearch.siteInfo(site);
+  const rows = [];
+  const row = (label, value) =>
+    rows.push(`<tr><th>${label}</th><td>${value}</td></tr>`);
+
+  let html = `<div class="gage-tooltip">`;
+  if (info) {
+    html += `<div class="gage-tooltip-name">${escapeHtml(info.name)}</div>`;
+    const place = [info.county, info.state].filter(Boolean).map(escapeHtml).join(", ");
+    html += `<div class="gage-tooltip-sub">USGS ${escapeHtml(info.no)}${place ? ` · ${place}` : ""}</div>`;
+    if (info.area != null) {
+      let area = `${formatNumber(info.area, 1)} mi²`;
+      if (info.contribArea != null && info.contribArea !== info.area) {
+        area += ` (${formatNumber(info.contribArea, 1)} contributing)`;
+      }
+      row("Drainage area", area);
+    }
+    if (info.begin || info.end) {
+      const start = info.begin ? formatDate(info.begin) : "?";
+      const end = info.active ? "present" : info.end ? formatDate(info.end) : "?";
+      row("Flow record", `${start} – ${end}${info.active ? "" : " (not reporting)"}`);
+    }
+    if (info.altitude != null) {
+      row("Altitude", `${formatNumber(info.altitude, 1)} ft ${escapeHtml(info.datum)}`);
+    }
+    if (info.huc) row("HUC-12", escapeHtml(info.huc));
+  } else {
+    html += `<div class="gage-tooltip-name">Gage ${escapeHtml(site)}</div>`;
+  }
+  if (feature.properties.id != null) row("Flowpath", `wb-${escapeHtml(feature.properties.id)}`);
+  if (rows.length) html += `<table>${rows.join("")}</table>`;
+  if (!info) {
+    html += `<div class="gage-tooltip-note">${
+      gageCatalogLoading ? "Loading USGS details…" : "Not in the USGS continuous discharge list"
+    }</div>`;
+  }
+  html += `<div class="gage-tooltip-note">Click to select gage</div></div>`;
+  return html;
+}
+
+let hoveredGage = null;
+let gageCatalogLoading = false;
+
 function onGageMouseEnter(e) {
   map.getCanvas().style.cursor = "pointer";
+  const feature = e.features[0];
+  hoveredGage = feature;
 
   // If the map is zoomed out far enough to show multiple world copies, shift
   // the popup onto the copy being pointed at.
-  const coordinates = e.features[0].geometry.coordinates.slice();
+  const coordinates = feature.geometry.coordinates.slice();
   while (Math.abs(e.lngLat.lng - coordinates[0]) > 180) {
     coordinates[0] += e.lngLat.lng > coordinates[0] ? 360 : -360;
   }
 
-  gageHoverPopup
-    .setLngLat(coordinates)
-    .setHTML(`Gage ${gageSiteNumber(e.features[0])}<br> click to select gage`)
-    .addTo(map);
+  // The USGS site list loads on first use (instant from the browser cache
+  // after that); fill the tooltip in once it arrives.
+  if (!DomainSearch.siteInfo(gageSiteNumber(feature)) && !gageCatalogLoading) {
+    gageCatalogLoading = true;
+    DomainSearch.loadCatalog().finally(() => {
+      gageCatalogLoading = false;
+      if (hoveredGage && gageHoverPopup.isOpen()) {
+        gageHoverPopup.setHTML(gageTooltipHtml(hoveredGage));
+      }
+    });
+  }
+
+  gageHoverPopup.setLngLat(coordinates).setHTML(gageTooltipHtml(feature)).addTo(map);
 }
 
 function onGageMouseLeave() {
   map.getCanvas().style.cursor = "";
+  hoveredGage = null;
   gageHoverPopup.remove();
 }
 

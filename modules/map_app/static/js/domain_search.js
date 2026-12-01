@@ -13,7 +13,7 @@
 
 const DomainSearch = (() => {
   const USGS_API = "https://api.waterdata.usgs.gov/ogcapi/v1";
-  const CACHE_KEY = "ngiab-usgs-flow-gages-v1";
+  const CACHE_KEY = "ngiab-usgs-flow-gages-v2";
   const CATALOG_TTL_MS = 7 * 24 * 60 * 60 * 1000;
   // A gage that reported within this long of the fetch is "active".
   const ACTIVE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
@@ -67,7 +67,19 @@ const DomainSearch = (() => {
     let url = `${USGS_API}/collections/combined-metadata/items?${new URLSearchParams({
       f: "json",
       limit: "50000",
-      properties: "monitoring_location_id,monitoring_location_name,state_code,drainage_area,end",
+      properties: [
+        "monitoring_location_id",
+        "monitoring_location_name",
+        "state_code",
+        "county_name",
+        "drainage_area",
+        "contributing_drainage_area",
+        "altitude",
+        "vertical_datum",
+        "hydrologic_unit_code",
+        "begin",
+        "end",
+      ].join(","),
       "filter-lang": "cql-text",
       filter: clauses.join(" AND "),
     })}`;
@@ -82,7 +94,9 @@ const DomainSearch = (() => {
     return features;
   }
 
-  // Compact rows [no, name, state, lon, lat, area, endMs], one per site.
+  // Compact rows, one per site:
+  //   [no, name, state, lon, lat, area, endMs, beginMs, county, contribArea, altitude, datum, huc]
+  // Areas are mi², altitude ft.
   async function fetchCatalog() {
     const bounds = [null, ...SLICE_CUTS, null];
     const slices = await Promise.all(
@@ -95,9 +109,12 @@ const DomainSearch = (() => {
       if (!p.monitoring_location_id?.startsWith("USGS-") || !xy) continue;
       const no = p.monitoring_location_id.slice(5);
       const end = Date.parse(p.end) || 0;
+      const begin = Date.parse(p.begin) || 0;
       const site = sites.get(no);
       if (site) {
-        site[6] = Math.max(site[6], end); // several series at one site
+        // several discharge series at one site: span them all
+        site[6] = Math.max(site[6], end);
+        if (begin && (!site[7] || begin < site[7])) site[7] = begin;
         continue;
       }
       sites.set(no, [
@@ -108,6 +125,12 @@ const DomainSearch = (() => {
         Math.round(xy[1] * 1e5) / 1e5,
         typeof p.drainage_area === "number" ? p.drainage_area : null,
         end,
+        begin,
+        p.county_name || "",
+        typeof p.contributing_drainage_area === "number" ? p.contributing_drainage_area : null,
+        typeof p.altitude === "number" ? p.altitude : null,
+        p.vertical_datum || "",
+        p.hydrologic_unit_code || "",
       ]);
     }
     return { fetchedAt: Date.now(), rows: [...sites.values()] };
@@ -117,11 +140,19 @@ const DomainSearch = (() => {
     const activeSince = raw.fetchedAt - ACTIVE_WINDOW_MS;
     catalog = {
       fetchedAt: raw.fetchedAt,
-      sites: raw.rows.map(([no, name, state, lon, lat, area, end]) => {
-        const words = nameWords(name);
-        return { no, name, state, lon, lat, area, active: end >= activeSince, words, compactName: words.join("") };
-      }),
+      sites: raw.rows.map(
+        ([no, name, state, lon, lat, area, end, begin, county, contribArea, altitude, datum, huc]) => {
+          const words = nameWords(name);
+          return {
+            no, name, state, lon, lat, area, end, begin, county, contribArea, altitude, datum, huc,
+            active: end >= activeSince,
+            words,
+            compactName: words.join(""),
+          };
+        }
+      ),
     };
+    catalog.byNo = new Map(catalog.sites.map((site) => [site.no, site]));
   }
 
   function readCache() {
@@ -409,7 +440,15 @@ const DomainSearch = (() => {
     });
   }
 
-  return { init };
+  // Catalog entry for a USGS site number, or null (not loaded / not listed).
+  // Hydrofabric gage ids can be 8+ digits with or without a leading zero.
+  function siteInfo(no) {
+    if (!catalog) return null;
+    const digits = String(no).replace(/\D/g, "");
+    return catalog.byNo.get(digits) ?? catalog.byNo.get(digits.padStart(8, "0")) ?? null;
+  }
+
+  return { init, loadCatalog, siteInfo };
 })();
 
 function initDomainSearch(input) {

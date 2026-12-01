@@ -830,3 +830,47 @@ body {
   background: var(--color-base-100);
   border-radius: 6px;
 }
+
+/* Gage hover tooltip: drawn above the results flowpath tooltip, which
+   re-adds itself (and so would otherwise land on top) on every mouse move. */
+.maplibregl-popup.gage-popup {
+  z-index: 3;
+}
+
+.gage-tooltip {
+  font-size: 0.75rem;
+  line-height: 1.35;
+}
+
+.gage-tooltip-name {
+  font-weight: 600;
+  font-size: 0.8125rem;
+}
+
+.gage-tooltip-sub {
+  margin-bottom: 4px;
+  font-family: "IBM Plex Mono", monospace;
+  opacity: 0.75;
+}
+
+.gage-tooltip table {
+  border-collapse: collapse;
+}
+
+.gage-tooltip th {
+  padding: 1px 8px 1px 0;
+  text-align: left;
+  font-weight: 500;
+  white-space: nowrap;
+  opacity: 0.7;
+}
+
+.gage-tooltip td {
+  padding: 1px 0;
+}
+
+.gage-tooltip-note {
+  margin-top: 4px;
+  font-style: italic;
+  opacity: 0.7;
+}
