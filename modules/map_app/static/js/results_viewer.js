@@ -136,9 +136,10 @@ async function loadResults() {
 async function populateOutputDirOptions() {
   try {
     const dirs = await (await fetch("/output_dirs")).json();
-    document.getElementById("output-dir-options").innerHTML = dirs
-      .map((dir) => `<option value="${dir}"></option>`)
-      .join("");
+    // Built as elements so quotes or markup in a path can't break the HTML.
+    document.getElementById("output-dir-options").replaceChildren(
+      ...dirs.map((dir) => Object.assign(document.createElement("option"), { value: dir }))
+    );
   } catch (error) {
     console.error("Failed to list output directories:", error);
   }

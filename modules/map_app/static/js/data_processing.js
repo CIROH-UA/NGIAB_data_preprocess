@@ -104,7 +104,7 @@ async function subset() {
 
     const existing = await existingSubsetPath(domain);
     if (existing && !confirm("A geopackage already exists for that domain. Overwrite?")) {
-        setStepOutput(`Subset canceled. Geopackage located at <code>${existing}</code>`);
+        setStepOutput(`Subset canceled. Geopackage located at <code>${escapeHtml(existing)}</code>`);
         return;
     }
 
@@ -122,7 +122,7 @@ async function subset() {
         const filename = await response.text();
         if (!response.ok) throw new Error(filename);
         const seconds = ((performance.now() - started) / 1000).toFixed(2);
-        setStepOutput(`Done in ${seconds} s<br><code>${filename}</code>`);
+        setStepOutput(`Done in ${seconds} s<br><code>${escapeHtml(filename)}</code>`);
     } catch (error) {
         setStepOutput(`Subset failed: ${escapeHtml(error.message)}`);
     } finally {
@@ -255,9 +255,9 @@ async function configure() {
             throw new Error(message);
         }
         const data = await response.json();
-        let output = `Realization created for ${data.models.join(" → ")}`;
+        let output = `Realization created for ${escapeHtml(data.models.join(" → "))}`;
         if (!data.routing) output += " (t-route off)";
-        if (data.warnings.length) output += `<br>Warnings: ${data.warnings.join("; ")}`;
+        if (data.warnings.length) output += `<br>Warnings: ${escapeHtml(data.warnings.join("; "))}`;
         setStepOutput(output);
     } catch (error) {
         setStepOutput(`Configure failed: ${escapeHtml(error.message)}`);
@@ -319,7 +319,7 @@ async function runNgiab() {
         });
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || "Run failed");
-        setStepOutput(`NGIAB run complete<br><code>${data.output_dir}</code>`);
+        setStepOutput(`NGIAB run complete<br><code>${escapeHtml(data.output_dir)}</code>`);
 
         // Show this run's t-route results on the map right away.
         document.getElementById("output-dir").value = data.output_dir;
@@ -420,29 +420,30 @@ async function runWorkflow() {
 
             <div style="margin-top:12px;">
                 <strong>Output</strong><br>
-                <code id="workflow-output-path">${outputPath}</code>
+                <code id="workflow-output-path">${escapeHtml(outputPath)}</code>
                 <span
                     id="copy-output-path"
                     title="Copy output path"
-                    style="cursor:pointer; margin-left:8px; user-select:none;"
-                    onclick="
-                        navigator.clipboard.writeText('${outputPath}');
-                        this.textContent='✔';
-                        this.title='Copied!';
-                        setTimeout(() => {
-                            this.textContent='📋';
-                            this.title='Copy output path';
-                        }, 1200);
-                    ">
-                    📋
-                </span>
+                    style="cursor:pointer; margin-left:8px; user-select:none;">📋</span>
             </div>
 
             <details style="margin-top:12px;">
                 <summary>Show Command</summary>
-                <pre><code>${data.command}</code></pre>
+                <pre><code>${escapeHtml(data.command)}</code></pre>
             </details>
         `;
+
+        // Bound here rather than inline so the path is never parsed as JS.
+        const copyButton = document.getElementById("copy-output-path");
+        copyButton.addEventListener("click", () => {
+            navigator.clipboard.writeText(outputPath);
+            copyButton.textContent = "✔";
+            copyButton.title = "Copied!";
+            setTimeout(() => {
+                copyButton.textContent = "📋";
+                copyButton.title = "Copy output path";
+            }, 1200);
+        });
 
         // Show this run's t-route results on the map right away.
         document.getElementById("output-dir").value = outputPath;
