@@ -142,7 +142,9 @@ def subset_selection():
 def make_forcings_progress_file():
     data = json.loads(request.data.decode("utf-8"))
     subset_gpkg = Path(data.split("subset to ")[-1])
-    paths = FilePaths(subset_gpkg.stem.split("_")[0])
+    # <output_dir>/config/<name>_subset.gpkg -> the run's own output folder, which may sit
+    # outside the configured output root.
+    paths = FilePaths(output_dir=subset_gpkg.parent.parent)
     paths.forcing_progress_file.parent.mkdir(parents=True, exist_ok=True)
     with open(paths.forcing_progress_file, "w") as f:
         json.dump({"total_steps": 0, "steps_completed": 0}, f)
@@ -199,7 +201,8 @@ def download_forcings(data_source, start_time, end_time, paths):
 
 
 def compute_forcings(cached_data, paths):
-    create_forcings(cached_data, paths.output_dir.stem)  # type: ignore
+    # Pass the full path so forcings land in the selected folder, not <root>/<name>.
+    create_forcings(cached_data, str(paths.output_dir))  # type: ignore
 
 
 @main.route("/forcings", methods=["POST"])
@@ -225,7 +228,9 @@ def get_realization():
     # body: {forcing_dir, start_time, end_time, models: [...], routing: bool}
     data = json.loads(request.data.decode("utf-8"))
     subset_gpkg = Path(data["forcing_dir"])
-    output_folder = subset_gpkg.parent.parent.stem
+    # Full path, so configs land in the selected folder even outside the output root.
+    output_dir = subset_gpkg.parent.parent.resolve()
+    output_folder = str(output_dir)
     start_time = datetime.strptime(data["start_time"], "%Y-%m-%dT%H:%M")
     end_time = datetime.strptime(data["end_time"], "%Y-%m-%dT%H:%M")
     try:
@@ -237,7 +242,7 @@ def get_realization():
 
     # Gage runs pick up calibrated parameters where they're available, as with
     # the CLI's --gage.
-    gage_id = output_folder if output_folder.startswith("gage-") else None
+    gage_id = output_dir.name if output_dir.name.startswith("gage-") else None
     create_modular_realization(
         output_folder, start_time, end_time, models, routing=routing, gage_id=gage_id
     )
