@@ -266,6 +266,13 @@ function clearResults() {
   stopResultsPlayback();
 
   map.removeFeatureState(FLOWPATH_FEATURE);
+  // Forget the loaded data too, so hover tooltips and scale/palette changes
+  // don't act on results that are no longer shown.
+  resultsState.cache = {};
+  resultsState.outputDir = null;
+  resultsState.timeIndex = 0;
+  resultsState.hoveredId = null;
+  resultsHoverPopup?.remove();
   if (resultsState.originalPaint) {
     for (const [prop, value] of Object.entries(resultsState.originalPaint)) {
       map.setPaintProperty("flowpaths", prop, value);
