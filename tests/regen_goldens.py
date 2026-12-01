@@ -20,6 +20,7 @@ import xarray as xr
 sys.path.insert(0, "modules")
 
 from data_processing.create_configs import (  # pylint: disable=wrong-import-position
+    _make_summa_config_suite,
     create_modular_configs,
 )
 from data_processing.file_paths import FilePaths  # pylint: disable=wrong-import-position
@@ -84,7 +85,7 @@ def _generate_config_golden(cat_id: str, tmp_root: str) -> dict:
     paths.config_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy(GEOPACKAGE_FIXTURES[cat_id], paths.geopackage_path)
 
-    create_modular_configs(cat_id, START, END, CONFIG_MODELS, routing=True)
+    create_modular_configs(cat_id, START, END, CONFIG_MODELS)
 
     produced = {}
     for f in sorted(paths.config_dir.rglob("*")):
@@ -107,7 +108,8 @@ def _generate_summa_golden(cat_id: str, tmp_root: str) -> dict:
     _write_summa_forcing_fixture(paths.forcings_file, cat_id)
     FilePaths.conus_hydrofabric = GEOPACKAGE_FIXTURES[cat_id]  # type: ignore[attr-defined]
 
-    create_modular_configs(cat_id, START, END, ["summa"], routing=False)
+    # mirrors tests/test_summa_config_generation.py, which calls the suite directly
+    _make_summa_config_suite(cat_id, START, END)
 
     produced = {}
     for f in sorted(paths.config_dir.rglob("*")):

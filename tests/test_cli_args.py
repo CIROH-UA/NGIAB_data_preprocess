@@ -1,7 +1,7 @@
 """Tests for the two new CLI arguments in the data preprocessor.
 
 ``--models`` lets the user pass an ordered list of models to couple, and
-``--routing`` toggles routing for that custom coupling. Together they are wired
+``--no-routing`` turns off t-route (on by default). Together they are wired
 into ``data_processing.create_realization``: ``validate_input`` validates the
 selection up front, and the realization step calls
 ``create_modular_realization`` / ``create_modular_configs`` with them.
@@ -88,26 +88,33 @@ class TestModelsArgument:
 
 
 # ---------------------------------------------------------------------------
-# --routing
+# --no-routing
 # ---------------------------------------------------------------------------
 class TestRoutingArgument:
-    """Parsing behavior of the ``--routing`` flag."""
+    """Routing is on by default; ``--no-routing`` turns it off."""
 
-    def test_routing_defaults_to_false(self, parse_cli):
-        """Routing is off unless explicitly requested."""
+    def test_routing_defaults_to_true(self, parse_cli):
+        """Routing is on unless explicitly disabled."""
         args = parse_cli(["--models", "cfe"])
+        assert args.routing is True
+
+    @pytest.mark.parametrize("flag", ["--no-routing", "--no_routing"])
+    def test_no_routing_disables_it(self, parse_cli, flag):
+        args = parse_cli(["--models", "sloth", "nom", "cfe", flag])
+        assert args.models == ["sloth", "nom", "cfe"]
         assert args.routing is False
 
-    def test_routing_flag_enables_it(self, parse_cli):
-        """--routing is a store_true toggle."""
-        args = parse_cli(["--routing"])
+    def test_old_routing_flag_is_accepted_with_warning(self, parse_cli, caplog):
+        """--routing used to opt in; it's now a no-op so old commands keep working."""
+        with caplog.at_level(logging.WARNING):
+            args = parse_cli(["--models", "cfe", "--routing"])
         assert args.routing is True
+        assert not hasattr(args, "routing_flag")
+        assert "--routing is no longer needed" in caplog.text
 
-    def test_routing_combines_with_models(self, parse_cli):
-        """--routing is not part of the model group, so it pairs with --models."""
-        args = parse_cli(["--models", "sloth", "nom", "cfe", "--routing"])
-        assert args.models == ["sloth", "nom", "cfe"]
-        assert args.routing is True
+    def test_routing_and_no_routing_rejected(self, parse_cli):
+        with pytest.raises(SystemExit):
+            parse_cli(["--routing", "--no-routing"])
 
 
 # ---------------------------------------------------------------------------
@@ -168,7 +175,7 @@ def _args(**overrides):
     validation branch of validate_input via the early vpu return."""
     base = {
         "models": None,
-        "routing": False,
+        "routing": True,
         "vpu": "01",
         "output_name": "test-out",
         "input_feature": None,

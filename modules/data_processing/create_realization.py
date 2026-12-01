@@ -482,7 +482,7 @@ def create_modular_realization(  # pylint: disable=too-many-locals,too-many-argu
     end_time: datetime,
     models: list[str],
     *,
-    routing: bool = False,
+    routing: bool = True,
     gage_id: str | None = None,
 ):
     """Creates a realization file based on the specified models.
@@ -497,7 +497,9 @@ def create_modular_realization(  # pylint: disable=too-many-locals,too-many-argu
         end_time (datetime): End time of simulation in YYYY-MM-DD HH:MM:SS
         models (list[str]): List of models to be coupled together, in the order that they will be
             executed
-        routing (bool, optional): True if t-route is coupled. Defaults to False.
+        routing (bool, optional): True if t-route is coupled. Defaults to True. The t-route
+            block is always written; when False its key is "no_routing" instead of "routing",
+            so ngen skips it but it can be re-enabled by renaming the key.
         gage_id (str | None, optional): Gage ID for the simulation. Defaults to None.
     """
 
@@ -553,8 +555,8 @@ def create_modular_realization(  # pylint: disable=too-many-locals,too-many-argu
     realization["time"]["start_time"] = datetime.strftime(start_time, "%Y-%m-%d %H:%M:%S")
     realization["time"]["end_time"] = datetime.strftime(end_time, "%Y-%m-%d %H:%M:%S")
 
-    if routing:
-        realization["routing"] = {"t_route_config_file_with_path": "./config/troute.yaml"}
+    routing_key = "routing" if routing else "no_routing"
+    realization[routing_key] = {"t_route_config_file_with_path": "./config/troute.yaml"}
 
     with open(paths.config_dir / "realization.json", "w", encoding="utf-8") as f:
         json.dump(realization, f, indent=4)

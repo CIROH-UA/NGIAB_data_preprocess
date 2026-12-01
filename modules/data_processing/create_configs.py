@@ -639,8 +639,6 @@ def create_modular_configs(  # pylint: disable=too-many-branches
     start_time: datetime,
     end_time: datetime,
     models: list[str],
-    *,
-    routing: bool,
 ):
     """Creates a BMI configuration files based on the specified models.
 
@@ -649,7 +647,9 @@ def create_modular_configs(  # pylint: disable=too-many-branches
         start_time (str): Start time of simulation in YYYY-MM-DD HH:MM:SS
         end_time (str): End time of simulation in YYYY-MM-DD HH:MM:SS
         models (list[str]): List of models to be coupled together
-        routing (bool, optional): True if t-route is coupled. Defaults to False.
+
+    The t-route config is always written, so routing can be switched on later by renaming
+    "no_routing" to "routing" in realization.json.
 
     Raises:
         NotImplementedError: Raised when user tries to generate a configuration for a model not
@@ -692,7 +692,6 @@ def create_modular_configs(  # pylint: disable=too-many-branches
             # config generation not supported for PET, SFT, SMP, TOPMODEL yet
             raise NotImplementedError(f"Config generation not yet supported for '{model}'")
 
-    if routing:
-        _configure_troute(output_folder, paths.config_dir, start_time, end_time)
+    _configure_troute(output_folder, paths.config_dir, start_time, end_time)
 
     paths.setup_run_folders()  # creates config, output, and log folders if they don't exist

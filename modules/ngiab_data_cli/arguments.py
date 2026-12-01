@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 
 # Single-model flags from before --models existed, mapped to the model chain each one
 # used to build. All of them included t-route. Any other --<model> flag that matches a
-# MODEL_REGISTRY key is treated as --models <model> --routing.
+# MODEL_REGISTRY key is treated as --models <model>.
 LEGACY_MODEL_FLAGS = {
     "lstm": ["lstm"],
     "lstm_rust": ["lstm_rust"],
@@ -62,10 +62,8 @@ def _apply_legacy_model_flags(
 
     arg, models = legacy[0]
     args.models = models
-    args.routing = True
     logger.warning(
-        "%s is deprecated and will be removed in a future release; "
-        "treating it as --models %s --routing",
+        "%s is deprecated and will be removed in a future release; treating it as --models %s",
         arg,
         " ".join(models),
     )
@@ -207,12 +205,18 @@ def parse_arguments() -> argparse.Namespace:
     )
 
     parser.add_argument(
-        "--routing",
-        action="store_true",
+        "--no-routing",
+        "--no_routing",
+        dest="routing",
+        action="store_false",
         help=(
-            "enable routing when running with custom coupled models. Note this this will not "
-            + "activate without --models"
+            "disable t-route. The t-route config is still generated and the realization's "
+            + '"routing" key is written as "no_routing"; rename it back to re-enable routing'
         ),
+    )
+    # routing used to be opt-in with --routing; it's now the default, so accept and ignore it
+    parser.add_argument(
+        "--routing", dest="routing_flag", action="store_true", help=argparse.SUPPRESS
     )
 
     parser.add_argument(
@@ -270,6 +274,12 @@ def parse_arguments() -> argparse.Namespace:
 
     args, unknown = parser.parse_known_args()
     _apply_legacy_model_flags(parser, args, unknown)
+
+    if args.routing_flag:
+        if not args.routing:
+            parser.error("--routing and --no-routing cannot be used together")
+        logger.warning("--routing is no longer needed, routing is on by default")
+    del args.routing_flag
 
     if args.all:
         args.subset = True

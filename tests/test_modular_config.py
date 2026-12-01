@@ -47,7 +47,7 @@ CAT_ID = "cat-1555522"
 ALL_CONFIG_MODELS = ["cfe", "nom", "snow17", "sac-sma", "lstm", "dhbv2", "dhbv2_daily", "casam"]
 
 
-def _generate_modular_config(cat_id, tmp_root, monkeypatch, *, models, routing=False):
+def _generate_modular_config(cat_id, tmp_root, monkeypatch, *, models):
     """Run ``create_modular_configs`` and return ``{relative_path: normalized_text}``.
 
     Patches get_working_dir, seeds the geopackage, and normalizes machine-specific
@@ -59,7 +59,7 @@ def _generate_modular_config(cat_id, tmp_root, monkeypatch, *, models, routing=F
     paths.config_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy(GEOPACKAGE_FIXTURES[cat_id], paths.geopackage_path)
 
-    create_modular_configs(cat_id, START, END, models, routing=routing)
+    create_modular_configs(cat_id, START, END, models)
 
     produced = {}
     for f in sorted(paths.config_dir.rglob("*")):
@@ -100,9 +100,7 @@ def test_modular_configs_match_golden(cat_id, tmp_path, monkeypatch, require):
     tests/golden/config/.
     """
     require(cat_id)
-    produced = _generate_modular_config(
-        cat_id, tmp_path, monkeypatch, models=ALL_CONFIG_MODELS, routing=True
-    )
+    produced = _generate_modular_config(cat_id, tmp_path, monkeypatch, models=ALL_CONFIG_MODELS)
 
     golden_file = GOLDEN_CONFIG_DIR / f"{cat_id}.json"
     assert golden_file.exists(), f"missing golden {golden_file}."
@@ -141,12 +139,11 @@ def test_modular_configs_match_golden(cat_id, tmp_path, monkeypatch, require):
 class TestOrchestration:
     """Behaviors the wrapper owns, beyond delegating to the makers."""
 
-    def test_routing_true_emits_troute(self, tmp_path, monkeypatch, require):
-        """routing=True must invoke configure_troute (troute.yaml appears)."""
+    def test_troute_config_always_emitted(self, tmp_path, monkeypatch, require):
+        """troute.yaml is always written, so routing can be re-enabled by editing
+        realization.json even when the realization was built with routing off."""
         require(CAT_ID)
-        produced = _generate_modular_config(
-            CAT_ID, tmp_path, monkeypatch, models=["cfe"], routing=True
-        )
+        produced = _generate_modular_config(CAT_ID, tmp_path, monkeypatch, models=["cfe"])
         assert "troute.yaml" in produced
 
     def test_troute_nested_output_folder_uses_leaf_name(self, tmp_path, monkeypatch, require):
@@ -170,7 +167,7 @@ class TestOrchestration:
         paths.config_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy(GEOPACKAGE_FIXTURES[CAT_ID], paths.geopackage_path)
 
-        create_modular_configs(nested_id, START, END, ["cfe"], routing=True)
+        create_modular_configs(nested_id, START, END, ["cfe"])
 
         troute_yaml = (paths.config_dir / "troute.yaml").read_text()
         match = re.search(r"geo_file_path:\s*(\S+)", troute_yaml)
@@ -179,38 +176,26 @@ class TestOrchestration:
         assert geo_file_path == f"./config/{CAT_ID}_subset.gpkg"
         assert "nested" not in geo_file_path
 
-    def test_routing_false_omits_troute(self, tmp_path, monkeypatch, require):
-        """routing=False must not emit a troute.yaml."""
-        require(CAT_ID)
-        produced = _generate_modular_config(
-            CAT_ID, tmp_path, monkeypatch, models=["cfe"], routing=False
-        )
-        assert "troute.yaml" not in produced
-
     def test_only_requested_models_are_generated(self, tmp_path, monkeypatch, require):
         """Asking for cfe alone produces CFE configs and nothing for other models."""
         require(CAT_ID)
-        produced = _generate_modular_config(
-            CAT_ID, tmp_path, monkeypatch, models=["cfe"], routing=False
-        )
+        produced = _generate_modular_config(CAT_ID, tmp_path, monkeypatch, models=["cfe"])
         keys = list(produced)
         assert any(k.startswith("cat_config/CFE/") and k.endswith(".ini") for k in keys)
         assert not any(k.startswith("cat_config/NOAH-OWP-M/") for k in keys)
         assert not any(k.startswith("cat_config/SNOW17/") for k in keys)
         assert not any(k.startswith("cat_config/dhbv2") for k in keys)
 
-    def test_sloth_only_generates_no_config_files(self, tmp_path, monkeypatch, require):
-        """SLoTH needs no config file, so a sloth-only run writes nothing and
-        does not error."""
+    def test_sloth_only_generates_no_model_config_files(self, tmp_path, monkeypatch, require):
+        """SLoTH needs no config file, so a sloth-only run writes only the t-route
+        config and does not error."""
         require(CAT_ID)
-        produced = _generate_modular_config(
-            CAT_ID, tmp_path, monkeypatch, models=["sloth"], routing=False
-        )
-        assert not produced
+        produced = _generate_modular_config(CAT_ID, tmp_path, monkeypatch, models=["sloth"])
+        assert list(produced) == ["troute.yaml"]
 
     def test_unsupported_model_raises_not_implemented(self, tmp_path, monkeypatch, require):
         """Models without a config builder yet raise NotImplementedError naming
         the offending model."""
         require(CAT_ID)
         with pytest.raises(NotImplementedError, match="sft"):
-            _generate_modular_config(CAT_ID, tmp_path, monkeypatch, models=["sft"], routing=False)
+            _generate_modular_config(CAT_ID, tmp_path, monkeypatch, models=["sft"])

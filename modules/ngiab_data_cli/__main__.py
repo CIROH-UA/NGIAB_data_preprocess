@@ -260,17 +260,15 @@ def main() -> None:
                     start_time=args.start_date,
                     end_time=args.end_date,
                     models=args.models,
-                    routing=args.routing,
                 )
             else:
-                # default to SLoTH + NOM + CFE + t-route
-                # default realizations always include t-route regardless of --routing
+                # default to SLoTH + NOM + CFE (+ t-route unless --no-routing)
                 create_modular_realization(
                     output_folder,
                     start_time=args.start_date,
                     end_time=args.end_date,
                     models=["sloth", "nom", "cfe"],
-                    routing=True,
+                    routing=args.routing,
                     gage_id=gage_id,
                 )
                 create_modular_configs(
@@ -278,7 +276,6 @@ def main() -> None:
                     start_time=args.start_date,
                     end_time=args.end_date,
                     models=["sloth", "nom", "cfe"],
-                    routing=True,
                 )
             logging.info("Realization creation complete.")
 

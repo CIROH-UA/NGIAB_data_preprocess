@@ -310,10 +310,12 @@ class TestCreateModularRealization:
         r = make_realization(["sloth", "cfe"], routing=True)
         assert r["routing"] == {"t_route_config_file_with_path": "./config/troute.yaml"}
 
-    def test_routing_off_omits_routing_block(self, make_realization):
-        """Ensure routing is omitted when routing is disabled."""
+    def test_routing_off_renames_routing_block(self, make_realization):
+        """With routing off the t-route block is kept under "no_routing", so ngen
+        ignores it but renaming the key back to "routing" re-enables it."""
         r = make_realization(["sloth", "cfe"], routing=False)
         assert "routing" not in r
+        assert r["no_routing"] == {"t_route_config_file_with_path": "./config/troute.yaml"}
 
     def test_missing_config_dir_raises(self, make_realization):
         """config/ must already exist; the function does not create it."""

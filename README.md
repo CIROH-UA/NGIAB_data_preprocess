@@ -210,8 +210,8 @@ Installed with uv: `uv run cli`
 - `-f`, `--forcings`: Generate forcings for the given feature.
 - `-r`, `--realization`: Create a realization for the given feature.
 - `--models`: Configures the data for a user-specified model coupling, e.g., `--models sloth nom cfe`. See [Custom](#custom) for the full list of supported models and examples.
-- `--routing`: Enables t-route for a `--models` run. This flag only changes preprocessor behavior if used with `--models`.
-- `--lstm`, `--lstm_rust`, `--dhbv2`, `--dhbv2_daily`, `--summa`, `--snow17`, `--sacsma` (deprecated): Older single-model flags. Each is converted to the equivalent `--models ... --routing` (e.g. `--snow17` becomes `--models sloth snow17 nom cfe --routing`) with a warning. Use `--models` instead.
+- `--no-routing`: Disables t-route. Routing is on by default. The t-route config (`troute.yaml`) is still generated, and the realization's `"routing"` key is written as `"no_routing"`, so ngen skips it; rename the key back to `"routing"` to turn routing on again.
+- `--lstm`, `--lstm_rust`, `--dhbv2`, `--dhbv2_daily`, `--summa`, `--snow17`, `--sacsma` (deprecated): Older single-model flags. Each is converted to the equivalent `--models ...` (e.g. `--snow17` becomes `--models sloth snow17 nom cfe`) with a warning. Use `--models` instead.
 - `--start_date START_DATE`, `--start START_DATE`: Start date for forcings/realization (format YYYY-MM-DD).
 - `--end_date END_DATE`, `--end END_DATE`: End date for forcings/realization (format YYYY-MM-DD).
 - `-o OUTPUT_NAME`, `--output_name OUTPUT_NAME`: Name of the output folder.
@@ -272,14 +272,14 @@ Installed with uv: `uv run cli`
 
 8. Prepare everything for an NGIAB LSTM run at a given gage:
    ```bash
-   uvx ngiab-prep -i gage-10154200 -sfr --start 2022-01-01 --end 2022-02-28 --models lstm --routing
+   uvx ngiab-prep -i gage-10154200 -sfr --start 2022-01-01 --end 2022-02-28 --models lstm
    #         you can replace lstm with any other model in MODEL_REGISTRY, e.g. lstm_rust, dhbv2, dhbv2_daily, summa
    ```
 
 9. Prepare everything for a custom NGIAB SLoTH + SNOW17 + CASAM + t-route run at a given gage:
 
    ```bash
-   uvx ngiab-prep -i gage-10154200 -sfr --start 2022-01-01 --end 2022-02-28 --models sloth snow17 casam --routing
+   uvx ngiab-prep -i gage-10154200 -sfr --start 2022-01-01 --end 2022-02-28 --models sloth snow17 casam
    ```
 
 # Realization information
@@ -290,51 +290,51 @@ This tool comes with the realizations below, each built from a `--models` list, 
 
 ### NOAH + CFE (Default)
 
-This realization is what you get when `--models` isn't passed (equivalent to `--models sloth nom cfe --routing`). It is intended to be roughly comparable to earlier versions of the National Water Model.
+This realization is what you get when `--models` isn't passed (equivalent to `--models sloth nom cfe`). It is intended to be roughly comparable to earlier versions of the National Water Model.
 - [NOAH-OWP-Modular](https://github.com/NOAA-OWP/NOAH-OWP-Modular): A refactoring of Noah-MP, a land-surface model. Used to model groundwater properties.
 - [Conceptual Functional Equivalent (CFE)](https://github.com/NOAA-OWP/CFE): A simplified conceptual approximation of versions 1.2, 2.0, and 2.1 of the National Water Model. Used to model precipitation and evaporation.
 - [SLoTH](https://github.com/NOAA-OWP/SLoTH): A module used to feed through unchanged values. In this default configuration, it simply forces certain soil moisture and ice fraction properties to zero.
 
 ### LSTM (Python)
-This realization (`--models lstm --routing`) will run the [python lstm](https://github.com/ciroh-ua/lstm/). It's designed to work with ngiab using [these example weights](https://github.com/CIROH-UA/lstm/tree/example_weights/trained_neuralhydrology_models) generously contributed by [jmframe/lstm](https://github.com/jmframe/lstm)
+This realization (`--models lstm`) will run the [python lstm](https://github.com/ciroh-ua/lstm/). It's designed to work with ngiab using [these example weights](https://github.com/CIROH-UA/lstm/tree/example_weights/trained_neuralhydrology_models) generously contributed by [jmframe/lstm](https://github.com/jmframe/lstm)
 
 ### LSTM (Rust)
-This realization (`--models lstm_rust --routing`) will run the [rust port](https://github.com/CIROH-UA/rust-lstm-1025/tree/main) of the python lstm above. It's an experimental drop in replacement that should produce identical results with a ~2-5x speedup depending on your setup.
+This realization (`--models lstm_rust`) will run the [rust port](https://github.com/CIROH-UA/rust-lstm-1025/tree/main) of the python lstm above. It's an experimental drop in replacement that should produce identical results with a ~2-5x speedup depending on your setup.
 
 ### dHBV2.1-MTS (Hourly)
-This realization (`--models dhbv2 --routing`) will run the [multi-timescale dHBV2.1 model](https://github.com/mhpi/dhbv2/tree/v0.6.2) ([Yang et al., 2026](https://arxiv.org/abs/2609.06794)). Weights and model attributes developed by Penn State's MHPI group.
+This realization (`--models dhbv2`) will run the [multi-timescale dHBV2.1 model](https://github.com/mhpi/dhbv2/tree/v0.6.2) ([Yang et al., 2026](https://arxiv.org/abs/2609.06794)). Weights and model attributes developed by Penn State's MHPI group.
 
 ### dHBV2.0 (Daily)
-This realization (`--models dhbv2_daily --routing`) will run the [daily dHBV2.0 model](https://github.com/mhpi/dhbv2/tree/v0.6.2) ([Song et al., 2025](https://doi.org/10.1029/2024WR038928)). Weights and model attributes developed by Penn State's MHPI group. The daily model returns zero runoff for the first 365 days while it fills its warmup buffer, so start the simulation at least one year before the period of interest.
+This realization (`--models dhbv2_daily`) will run the [daily dHBV2.0 model](https://github.com/mhpi/dhbv2/tree/v0.6.2) ([Song et al., 2025](https://doi.org/10.1029/2024WR038928)). Weights and model attributes developed by Penn State's MHPI group. The daily model returns zero runoff for the first 365 days while it fills its warmup buffer, so start the simulation at least one year before the period of interest.
 
 ### SUMMA
-This realization (`--models summa --routing`) will run the [SUMMA](https://github.com/CIROH-UA/ngen/tree/ngiab/extern/summa) model (version linked is what's currently in nextgen in a box).
+This realization (`--models summa`) will run the [SUMMA](https://github.com/CIROH-UA/ngen/tree/ngiab/extern/summa) model (version linked is what's currently in nextgen in a box).
 
 ### SNOW17
 
-This realization (`--models sloth snow17 nom cfe --routing`) will run the [SNOW17](https://github.com/CIROH-UA/ngen/tree/ngiab/extern/snow17) model in conjunction with SLoTH, Noah-OWP-Modular, CFE, and t-route. CFE takes SNOW17's rain plus snowmelt (`raim`) as its precipitation input.
+This realization (`--models sloth snow17 nom cfe`) will run the [SNOW17](https://github.com/CIROH-UA/ngen/tree/ngiab/extern/snow17) model in conjunction with SLoTH, Noah-OWP-Modular, CFE, and t-route. CFE takes SNOW17's rain plus snowmelt (`raim`) as its precipitation input.
 
 ### SAC-SMA
 
-This realization (`--models snow17 nom sac-sma --routing`) will run the [SAC-SMA](https://github.com/CIROH-UA/ngen/tree/ngiab/extern/sac-sma) model in conjunction with Noah-OWP-Modular, SNOW17, and t-route. SAC-SMA takes SNOW17's rain plus snowmelt (`raim`) as its precipitation input. SAC-SMA starts with empty soil moisture storages, so start the run several months before the period you want to look at; the first weeks can have little or no streamflow.
+This realization (`--models snow17 nom sac-sma`) will run the [SAC-SMA](https://github.com/CIROH-UA/ngen/tree/ngiab/extern/sac-sma) model in conjunction with Noah-OWP-Modular, SNOW17, and t-route. SAC-SMA takes SNOW17's rain plus snowmelt (`raim`) as its precipitation input. SAC-SMA starts with empty soil moisture storages, so start the run several months before the period you want to look at; the first weeks can have little or no streamflow.
 
 ## Custom
 
 Users can now mix and match models to create custom realizations. Models supported by this capability are `sloth`, `nom`, `cfe`, `lstm`, `lstm_rust`, `dhbv2`, `dhbv2_daily`, `snow17`, `sac-sma`, `casam`, and `summa`. Note that `summa` derives its HRU ordering from the already-generated forcings file, so forcings must be created (`-f`) before running `--models summa`. This feature includes automated validation (i.e., a warning will appear if the preprocessor thinks a user has submitted an invalid list of models to couple).
 
-To use this functionality, add the `--models` flag with the list of models you would like to couple together in the order that they should be run. To activate routing through t-route, append the `--routing` flag. Some examples include:
+To use this functionality, add the `--models` flag with the list of models you would like to couple together in the order that they should be run. Routing through t-route is on by default; add `--no-routing` to turn it off. Some examples include:
 
-- `uv run cli -i cat-1555522 -sfr --start 2020-01-01 --end 2020-01-02 --source aorc --models sloth nom cfe --routing --run` (Run SLoTH, Noah-OWP-Modular, CFE, and t-route)
-- `uv run cli -i cat-1555522 -sfr --start 2020-01-01 --end 2020-01-02 --source aorc --models sloth nom casam --routing --run` (Run SLotH, Noah-OWP-Modular, CASAM, and t-route)
-- `uv run cli -i cat-1555522 -sfr --start 2020-01-01 --end 2020-01-02 --source aorc --models dhbv2 --routing --run` (Run dHBV2 and t-route)
-- `uv run cli -i cat-1555522 -sfr --start 2020-01-01 --end 2020-01-02 --source aorc --models lstm --routing --run` (Run LSTM and t-route)
-- `uv run cli -i cat-1555522 -sfr --start 2020-01-01 --end 2020-01-02 --source aorc --models lstm_rust --routing --run` (Run Rust LSTM and t-route)
-- `uv run cli -i cat-1555522 -sfr --start 2020-01-01 --end 2020-01-02 --source aorc --models nom --run` (Run Noah-OWP-Modular standalone)
-- `uv run cli -i cat-1555522 -sfr --start 2020-01-01 --end 2020-01-02 --source aorc --models nom snow17 sac-sma --routing --run` (Run Noah-OWP-Modular, SNOW17, SAC-SMA, and t-route)
-- `uv run cli -i cat-1555522 -sfr --start 2020-01-01 --end 2020-01-02 --source aorc --models sloth snow17 casam --routing --run` (Run SLoTH, SNOW17, CASAM, and t-route)
-- `uv run cli -i cat-1555522 -sfr --start 2020-01-01 --end 2020-01-02 --source aorc --models snow17 --run` (Run SNOW17 standalone)
+- `uv run cli -i cat-1555522 -sfr --start 2020-01-01 --end 2020-01-02 --source aorc --models sloth nom cfe --run` (Run SLoTH, Noah-OWP-Modular, CFE, and t-route)
+- `uv run cli -i cat-1555522 -sfr --start 2020-01-01 --end 2020-01-02 --source aorc --models sloth nom casam --run` (Run SLotH, Noah-OWP-Modular, CASAM, and t-route)
+- `uv run cli -i cat-1555522 -sfr --start 2020-01-01 --end 2020-01-02 --source aorc --models dhbv2 --run` (Run dHBV2 and t-route)
+- `uv run cli -i cat-1555522 -sfr --start 2020-01-01 --end 2020-01-02 --source aorc --models lstm --run` (Run LSTM and t-route)
+- `uv run cli -i cat-1555522 -sfr --start 2020-01-01 --end 2020-01-02 --source aorc --models lstm_rust --run` (Run Rust LSTM and t-route)
+- `uv run cli -i cat-1555522 -sfr --start 2020-01-01 --end 2020-01-02 --source aorc --models nom --no-routing --run` (Run Noah-OWP-Modular standalone)
+- `uv run cli -i cat-1555522 -sfr --start 2020-01-01 --end 2020-01-02 --source aorc --models nom snow17 sac-sma --run` (Run Noah-OWP-Modular, SNOW17, SAC-SMA, and t-route)
+- `uv run cli -i cat-1555522 -sfr --start 2020-01-01 --end 2020-01-02 --source aorc --models sloth snow17 casam --run` (Run SLoTH, SNOW17, CASAM, and t-route)
+- `uv run cli -i cat-1555522 -sfr --start 2020-01-01 --end 2020-01-02 --source aorc --models snow17 --no-routing --run` (Run SNOW17 standalone)
 
-Please note: `--routing` only has an effect when used with `--models`. The default realization (no `--models`) always includes t-route.
+`--no-routing` works with the default realization as well as with `--models`.
 
 # Citing this software
 Arpita Patel, James Halgren, Zach Wills, et al. NextGen In A Box (NGIAB): Open-Source Containerization of the NextGen Framework to Enable Community-Driven Hydrology Modeling. Environmental Modelling & Software, page 106666, August 2025. ISSN 1364-8152. doi: 10.1016/j.envsoft.2025.106666. URL https://www.sciencedirect.com/science/article/pii/S1364815225003500.
