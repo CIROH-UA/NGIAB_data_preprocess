@@ -358,12 +358,6 @@ MODEL_DEPENDENCY_RULES = (
         and not any(m in models for m in ("cfe", "casam", "topmodel", "sac-sma")),
         "Snow17 requires a downstream runoff model (CFE, CASAM, TOPMODEL, or SAC-SMA)",
     ),
-    # CFE: NOM and Snow17 are mutually exclusive precip sources
-    (
-        "cfe",
-        lambda models: "nom" in models and "snow17" in models,
-        "CFE cannot have both NOM and Snow17 as precip sources",
-    ),
     # NOM with no runoff model is likely misconfigured (unless standalone)
     (
         "nom",

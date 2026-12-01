@@ -234,6 +234,7 @@ def main() -> None:
             create_forcings(
                 cached_data,
                 output_folder_name=output_folder,
+                precip_max_gap=args.precip_max_gap,
             )
             logging.info("Forcings generation complete.")
 
@@ -299,6 +300,41 @@ def main() -> None:
                 logging.info("Next Gen run complete.")
             except subprocess.CalledProcessError:
                 logging.error("Next Gen run failed.")
+
+        if args.eval:
+            plot = False
+            try:
+                import matplotlib  # noqa: F401
+                import seaborn  # noqa: F401
+
+                plot = True
+            except ImportError:
+                # silently fail as plotting isn't publicly supported
+                pass
+
+            try:
+                from ngiab_eval import evaluate_folder
+
+                if plot:
+                    logging.info("Plotting enabled")
+                logging.info("Evaluating model performance...")
+                evaluate_folder(paths.subset_dir, plot=plot, debug=args.debug)
+            except ImportError:
+                logging.error(
+                    "Evaluation module not found. Please install the ngiab_eval package to "
+                    + "evaluate model performance."
+                )
+                args.vis = False
+
+        if args.vis:
+            try:
+                command = (
+                    "docker run --rm -it -p 3000:3000 "
+                    + f'-v "{str(paths.subset_dir)}:/ngen/ngen/data/" joshcu/ngiab_grafana:v0.2.1'
+                )
+                subprocess.run(command, shell=True, check=True)
+            except subprocess.CalledProcessError:
+                logging.error("Failed to launch docker container.")
 
         logging.info("All operations completed successfully.")
         logging.info("Output folder: file:///%s", paths.subset_dir)

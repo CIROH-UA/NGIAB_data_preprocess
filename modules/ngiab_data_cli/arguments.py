@@ -165,11 +165,23 @@ def parse_arguments() -> argparse.Namespace:
         "--validate", action="store_true", help="Run every missing step required to run ngiab"
     )
     parser.add_argument(
+        "--eval", action="store_true", help="Evaluate performance of the model after running"
+    )
+    parser.add_argument(
+        "--vis", "--visualise", action="store_true", help="Visualize the model output"
+    )
+    parser.add_argument(
         "--source",
         type=str,
         help="source of the data",
         choices=["aorc", "nwm"],
         default="nwm",
+    )
+    parser.add_argument(
+        "--precip_max_gap",
+        type=int,
+        default=6,
+        help="Most missing time steps in a row to interpolate precipitation across; longer gaps are set to zero (default: 6)",
     )
     parser.add_argument(
         "--subset_type",
@@ -201,6 +213,9 @@ def parse_arguments() -> argparse.Namespace:
         args.forcings = True
         args.realization = True
         args.run = True
+
+    if args.vis:
+        args.eval = True
 
     if args.run:
         args.validate = True

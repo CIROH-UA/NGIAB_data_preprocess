@@ -1,9 +1,8 @@
 """Tests for the two new CLI arguments in the data preprocessor.
 
-``--models`` lets the user pass an ordered list of models to couple (a
-mutually-exclusive alternative to the single-model flags like ``--lstm``), and
+``--models`` lets the user pass an ordered list of models to couple, and
 ``--routing`` toggles routing for that custom coupling. Together they are wired
-into ``data_processing.modular_realization``: ``validate_input`` validates the
+into ``data_processing.create_realization``: ``validate_input`` validates the
 selection up front, and the realization step calls
 ``create_modular_realization`` / ``create_modular_configs`` with them.
 

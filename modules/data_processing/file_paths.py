@@ -42,17 +42,6 @@ class FilePaths:
     template_sac_params = template_cat_dir / "sac-params.txt"
     template_casam_config = template_cat_dir / "casam.txt"
 
-    # Realizations
-    template_realization_dir = data_sources / "config" / "realization"
-    template_cfe_nowpm_realization_config = template_realization_dir / "cfe-nom.json"
-    template_lstm_realization_config = template_realization_dir / "lstm-py.json"
-    template_lstm_rust_realization_config = template_realization_dir / "lstm-rs.json"
-    template_dhbv2_realization_config = template_realization_dir / "dhbv2.json"
-    template_dhbv2_daily_realization_config = template_realization_dir / "dhbv2-daily.json"
-    template_summa_realization_config = template_realization_dir / "summa.json"
-    template_snow17_realization_config = template_realization_dir / "snow17-nom-cfe.json"
-    template_sac_realization_config = template_realization_dir / "sacsma-nom.json"
-
     summa_file_dir = data_sources / "config" / "SUMMA"
 
     # Modular realization components

@@ -36,12 +36,13 @@ This repository contains tools for preparing data to run a [NextGen](https://git
     - [NOAH + CFE (Default)](#noah--cfe-default)
     - [LSTM (Python)](#lstm-python)
     - [LSTM (Rust)](#lstm-rust)
-    - [dHBV2.0 (Hourly MTS)](#dhbv20-hourly-mts)
+    - [dHBV2.1-MTS (Hourly)](#dhbv21-mts-hourly)
     - [dHBV2.0 (Daily)](#dhbv20-daily)
     - [SUMMA](#summa)
     - [SNOW17](#snow17)
     - [SAC-SMA](#sac-sma)
   - [Custom](#custom)
+- [Citing this software](#citing-this-software)
 
 ## What does this tool do?
 
@@ -282,39 +283,39 @@ Installed with uv: `uv run cli`
 
 # Realization information
 
-This tool currently offers eight default realizations, as well as the ability to create custom realizations with user-passed arguments.
+This tool comes with the realizations below, each built from a `--models` list, and you can also create custom realizations from any supported combination of models (see [Custom](#custom)).
 
 ## Defaults
 
 ### NOAH + CFE (Default)
 
-[This realization](https://github.com/CIROH-UA/NGIAB_data_preprocess/blob/main/modules/data_sources/config/realization/cfe-nom.json) is intended to be roughly comparable to earlier versions of the National Water Model.
+This realization is what you get when `--models` isn't passed (equivalent to `--models sloth nom cfe --routing`). It is intended to be roughly comparable to earlier versions of the National Water Model.
 - [NOAH-OWP-Modular](https://github.com/NOAA-OWP/NOAH-OWP-Modular): A refactoring of Noah-MP, a land-surface model. Used to model groundwater properties.
 - [Conceptual Functional Equivalent (CFE)](https://github.com/NOAA-OWP/CFE): A simplified conceptual approximation of versions 1.2, 2.0, and 2.1 of the National Water Model. Used to model precipitation and evaporation.
 - [SLoTH](https://github.com/NOAA-OWP/SLoTH): A module used to feed through unchanged values. In this default configuration, it simply forces certain soil moisture and ice fraction properties to zero.
 
 ### LSTM (Python)
-[This realization](https://github.com/CIROH-UA/NGIAB_data_preprocess/blob/main/modules/data_sources/config/realization/lstm-py.json) will run the [python lstm](https://github.com/ciroh-ua/lstm/). It's designed to work with ngiab using [these example weights](https://github.com/CIROH-UA/lstm/tree/example_weights/trained_neuralhydrology_models) generously contributed by [jmframe/lstm](https://github.com/jmframe/lstm)
+This realization (`--models lstm --routing`) will run the [python lstm](https://github.com/ciroh-ua/lstm/). It's designed to work with ngiab using [these example weights](https://github.com/CIROH-UA/lstm/tree/example_weights/trained_neuralhydrology_models) generously contributed by [jmframe/lstm](https://github.com/jmframe/lstm)
 
 ### LSTM (Rust)
-[This realization](https://github.com/CIROH-UA/NGIAB_data_preprocess/blob/main/modules/data_sources/config/realization/lstm-rs.json) will run the [rust port](https://github.com/CIROH-UA/rust-lstm-1025/tree/main) of the python lstm above. It's an experimental drop in replacement that should produce identical results with a ~2-5x speedup depending on your setup.
+This realization (`--models lstm_rust --routing`) will run the [rust port](https://github.com/CIROH-UA/rust-lstm-1025/tree/main) of the python lstm above. It's an experimental drop in replacement that should produce identical results with a ~2-5x speedup depending on your setup.
 
-### dHBV2.0 (Hourly MTS)
-[This realization](https://github.com/CIROH-UA/NGIAB_data_preprocess/blob/main/modules/data_sources/config/realization/dhbv2.json) will run the [multi-timescale dHBV2.0 model](https://github.com/mhpi/dhbv2/tree/39379fd435747a3f765d1a2201d613f9f0087448). Weights and model attributes developed by Penn State's MHPI group.
+### dHBV2.1-MTS (Hourly)
+This realization (`--models dhbv2 --routing`) will run the [multi-timescale dHBV2.1 model](https://github.com/mhpi/dhbv2/tree/v0.6.2) ([Yang et al., 2026](https://arxiv.org/abs/2609.06794)). Weights and model attributes developed by Penn State's MHPI group.
 
 ### dHBV2.0 (Daily)
-[This realization](https://github.com/CIROH-UA/NGIAB_data_preprocess/blob/main/modules/data_sources/config/realization/dhbv2-daily.json) will run the [daily dHBV2.0 model](https://github.com/mhpi/dhbv2/tree/39379fd435747a3f765d1a2201d613f9f0087448). Weights and model attributes developed by Penn State's MHPI group.
+This realization (`--models dhbv2_daily --routing`) will run the [daily dHBV2.0 model](https://github.com/mhpi/dhbv2/tree/v0.6.2) ([Song et al., 2025](https://doi.org/10.1029/2024WR038928)). Weights and model attributes developed by Penn State's MHPI group. The daily model returns zero runoff for the first 365 days while it fills its warmup buffer, so start the simulation at least one year before the period of interest.
 
 ### SUMMA
-[This realization](https://github.com/CIROH-UA/NGIAB_data_preprocess/blob/main/modules/data_sources/config/realization/summa.json) will run the [SUMMA](https://github.com/CIROH-UA/ngen/tree/ngiab/extern/summa) model (version linked is what's currently in nextgen in a box).
+This realization (`--models summa --routing`) will run the [SUMMA](https://github.com/CIROH-UA/ngen/tree/ngiab/extern/summa) model (version linked is what's currently in nextgen in a box).
 
 ### SNOW17
 
-[This realization](https://github.com/CIROH-UA/NGIAB_data_preprocess/blob/main/modules/data_sources/config/realization/snow17-nom-cfe.json) will run the [SNOW17](https://github.com/CIROH-UA/ngen/tree/ngiab/extern/snow17) model in conjunction with SLoTH, Noah-OWP-Modular, CFE, and t-route.
+This realization (`--models sloth snow17 nom cfe --routing`) will run the [SNOW17](https://github.com/CIROH-UA/ngen/tree/ngiab/extern/snow17) model in conjunction with SLoTH, Noah-OWP-Modular, CFE, and t-route. CFE takes SNOW17's rain plus snowmelt (`raim`) as its precipitation input.
 
 ### SAC-SMA
 
-[This realization](https://github.com/CIROH-UA/NGIAB_data_preprocess/blob/main/modules/data_sources/config/realization/sacsma-nom.json) will run the [SAC-SMA](https://github.com/CIROH-UA/ngen/tree/ngiab/extern/sac-sma) model in conjunction with Noah-OWP-Modular and t-route.
+This realization (`--models snow17 nom sac-sma --routing`) will run the [SAC-SMA](https://github.com/CIROH-UA/ngen/tree/ngiab/extern/sac-sma) model in conjunction with Noah-OWP-Modular, SNOW17, and t-route. SAC-SMA takes SNOW17's rain plus snowmelt (`raim`) as its precipitation input. SAC-SMA starts with empty soil moisture storages, so start the run several months before the period you want to look at; the first weeks can have little or no streamflow.
 
 ## Custom
 
@@ -332,4 +333,7 @@ To use this functionality, add the `--models` flag with the list of models you w
 - `uv run cli -i cat-1555522 -sfr --start 2020-01-01 --end 2020-01-02 --source aorc --models sloth snow17 casam --routing --run` (Run SLoTH, SNOW17, CASAM, and t-route)
 - `uv run cli -i cat-1555522 -sfr --start 2020-01-01 --end 2020-01-02 --source aorc --models snow17 --run` (Run SNOW17 standalone)
 
-Please note: the `--models` flag cannot be used in conjunction with any of the default options listed above. In addition, the presence or absence of the `--routing` flag will not change any of the default realizations' inclusion of t-route (i.e., `--routing` only has an effect when used with `--models`).
+Please note: `--routing` only has an effect when used with `--models`. The default realization (no `--models`) always includes t-route.
+
+# Citing this software
+Arpita Patel, James Halgren, Zach Wills, et al. NextGen In A Box (NGIAB): Open-Source Containerization of the NextGen Framework to Enable Community-Driven Hydrology Modeling. Environmental Modelling & Software, page 106666, August 2025. ISSN 1364-8152. doi: 10.1016/j.envsoft.2025.106666. URL https://www.sciencedirect.com/science/article/pii/S1364815225003500.

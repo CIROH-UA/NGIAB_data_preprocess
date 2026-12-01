@@ -82,7 +82,7 @@ GOLDEN_CASES = [
     (["dhbv2_daily"], "dhbv2-daily.json", "dhbv2_daily"),
     (["lstm"], "lstm-py.json", "lstm"),
     (["lstm_rust"], "lstm-rs.json", "lstm_rust"),
-    (["nom", "sac-sma"], "sacsma-nom.json", "nom->sac-sma"),
+    (["snow17", "nom", "sac-sma"], "sacsma-nom.json", "snow17->nom->sac-sma"),
     (["sloth", "snow17", "nom", "cfe"], "snow17-nom-cfe.json", "sloth->snow17->nom->cfe"),
     (["summa"], "summa.json", "summa"),
 ]
