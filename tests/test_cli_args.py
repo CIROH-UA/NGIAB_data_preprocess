@@ -12,6 +12,7 @@ filesystem, the network, or the heavy build machinery.
 """
 
 import argparse
+import logging
 import sys
 
 import pytest
@@ -107,6 +108,56 @@ class TestRoutingArgument:
         args = parse_cli(["--models", "sloth", "nom", "cfe", "--routing"])
         assert args.models == ["sloth", "nom", "cfe"]
         assert args.routing is True
+
+
+# ---------------------------------------------------------------------------
+# Legacy single-model flags (--lstm, --snow17, ...)
+# ---------------------------------------------------------------------------
+class TestLegacyModelFlags:
+    """Old single-model flags still work, mapped onto --models with a warning."""
+
+    @pytest.mark.parametrize(
+        "flag, models",
+        [
+            ("--lstm", ["lstm"]),
+            ("--lstm_rust", ["lstm_rust"]),
+            ("--dhbv2", ["dhbv2"]),
+            ("--dhbv2_daily", ["dhbv2_daily"]),
+            ("--summa", ["summa"]),
+            ("--snow17", ["sloth", "snow17", "nom", "cfe"]),
+            ("--sacsma", ["snow17", "nom", "sac-sma"]),
+        ],
+    )
+    def test_old_flags_map_to_their_realization(self, parse_cli, caplog, flag, models):
+        """Each old flag builds the model chain it used to, with routing on."""
+        with caplog.at_level(logging.WARNING):
+            args = parse_cli(["-i", "cat-5173", flag, "-r"])
+        assert args.models == models
+        assert args.routing is True
+        assert args.realization is True
+        assert flag in caplog.text and "deprecated" in caplog.text
+
+    @pytest.mark.parametrize(
+        "flag, model",
+        [("--casam", "casam"), ("--sac-sma", "sac-sma"), ("--lstm-rust", "lstm_rust")],
+    )
+    def test_any_registry_model_flag_maps_to_models(self, parse_cli, flag, model):
+        """Any --<model> matching MODEL_REGISTRY (with - or _) becomes --models <model>."""
+        args = parse_cli([flag])
+        assert args.models == [model]
+        assert args.routing is True
+
+    def test_unknown_flag_still_rejected(self, parse_cli):
+        with pytest.raises(SystemExit):
+            parse_cli(["--not_a_model"])
+
+    def test_legacy_flag_with_models_rejected(self, parse_cli):
+        with pytest.raises(SystemExit):
+            parse_cli(["--lstm", "--models", "cfe"])
+
+    def test_multiple_legacy_flags_rejected(self, parse_cli):
+        with pytest.raises(SystemExit):
+            parse_cli(["--lstm", "--summa"])
 
 
 # ---------------------------------------------------------------------------

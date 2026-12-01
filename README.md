@@ -211,6 +211,7 @@ Installed with uv: `uv run cli`
 - `-r`, `--realization`: Create a realization for the given feature.
 - `--models`: Configures the data for a user-specified model coupling, e.g., `--models sloth nom cfe`. See [Custom](#custom) for the full list of supported models and examples.
 - `--routing`: Enables t-route for a `--models` run. This flag only changes preprocessor behavior if used with `--models`.
+- `--lstm`, `--lstm_rust`, `--dhbv2`, `--dhbv2_daily`, `--summa`, `--snow17`, `--sacsma` (deprecated): Older single-model flags. Each is converted to the equivalent `--models ... --routing` (e.g. `--snow17` becomes `--models sloth snow17 nom cfe --routing`) with a warning. Use `--models` instead.
 - `--start_date START_DATE`, `--start START_DATE`: Start date for forcings/realization (format YYYY-MM-DD).
 - `--end_date END_DATE`, `--end END_DATE`: End date for forcings/realization (format YYYY-MM-DD).
 - `-o OUTPUT_NAME`, `--output_name OUTPUT_NAME`: Name of the output folder.

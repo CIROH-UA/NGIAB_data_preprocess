@@ -1,4 +1,5 @@
 import argparse
+import logging
 from datetime import datetime
 
 from data_processing.create_realization import MODEL_REGISTRY
@@ -7,6 +8,67 @@ from data_processing.create_realization import MODEL_REGISTRY
 DATE_FORMAT = "%Y-%m-%d"  # used for datetime parsing
 DATE_FORMAT2 = "%Y-%m-%d %H:%M"  # used for datetime parsing
 DATE_FORMAT_HINT = "YYYY-MM-DD"  # printed in help message
+
+logger = logging.getLogger(__name__)
+
+# Single-model flags from before --models existed, mapped to the model chain each one
+# used to build. All of them included t-route. Any other --<model> flag that matches a
+# MODEL_REGISTRY key is treated as --models <model> --routing.
+LEGACY_MODEL_FLAGS = {
+    "lstm": ["lstm"],
+    "lstm_rust": ["lstm_rust"],
+    "dhbv2": ["dhbv2"],
+    "dhbv2_daily": ["dhbv2_daily"],
+    "summa": ["summa"],
+    "snow17": ["sloth", "snow17", "nom", "cfe"],
+    "sacsma": ["snow17", "nom", "sac-sma"],
+}
+
+
+def _legacy_flag_models(arg: str) -> list[str] | None:
+    """Return the model chain for a legacy --<model> flag, or None if it isn't one."""
+    if not arg.startswith("--") or "=" in arg:
+        return None
+    name = arg[2:]
+    for candidate in (name, name.replace("-", "_"), name.replace("_", "-")):
+        if candidate in LEGACY_MODEL_FLAGS:
+            return LEGACY_MODEL_FLAGS[candidate]
+        if candidate in MODEL_REGISTRY:
+            return [candidate]
+    return None
+
+
+def _apply_legacy_model_flags(
+    parser: argparse.ArgumentParser, args: argparse.Namespace, unknown: list[str]
+) -> None:
+    """Translate old single-model flags (e.g. --lstm) into --models, with a warning.
+
+    Anything else left unparsed is reported the same way argparse would report it.
+    """
+    legacy = [(arg, models) for arg in unknown if (models := _legacy_flag_models(arg))]
+    leftover = [arg for arg in unknown if not _legacy_flag_models(arg)]
+    if leftover:
+        parser.error(f"unrecognized arguments: {' '.join(leftover)}")
+    if not legacy:
+        return
+
+    flags = " ".join(arg for arg, _ in legacy)
+    if args.models:
+        parser.error(f"{flags} cannot be combined with --models; use --models only")
+    if len(legacy) > 1:
+        parser.error(
+            f"only one model flag can be used at a time, got {flags}; use --models instead"
+        )
+
+    arg, models = legacy[0]
+    args.models = models
+    args.routing = True
+    logger.warning(
+        "%s is deprecated and will be removed in a future release; "
+        "treating it as --models %s --routing",
+        arg,
+        " ".join(models),
+    )
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -206,7 +268,8 @@ def parse_arguments() -> argparse.Namespace:
         help="Number of Dask workers for forcings/data processing (default: auto)",
     )
 
-    args = parser.parse_args()
+    args, unknown = parser.parse_known_args()
+    _apply_legacy_model_flags(parser, args, unknown)
 
     if args.all:
         args.subset = True
