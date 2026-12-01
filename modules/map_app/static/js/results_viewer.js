@@ -111,6 +111,9 @@ async function loadResults() {
   if (outputDir !== resultsState.outputDir) {
     resultsState.cache = {};
     resultsState.timeIndex = 0;
+    // Drop the previous run's values; the new run only overwrites its own
+    // flowpaths, so others would keep stale colors.
+    map.removeFeatureState(FLOWPATH_FEATURE);
   }
   resultsState.outputDir = outputDir;
 
