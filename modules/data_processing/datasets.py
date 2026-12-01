@@ -3,11 +3,10 @@ from typing import Optional
 
 import s3fs
 import xarray as xr
-from s3fs import S3FileSystem
-
 from data_processing.dask_utils import use_cluster
 from data_processing.dataset_utils import validate_dataset_format
 from data_processing.s3fs_utils import S3ParallelFileSystem
+from s3fs import S3FileSystem
 
 logger = logging.getLogger(__name__)
 

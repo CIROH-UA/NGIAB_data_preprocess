@@ -3,15 +3,14 @@ import os
 import shutil
 from datetime import datetime
 from pathlib import Path
-from typing import Tuple, Union
+from typing import Union
 
 import geopandas as gpd
 import numpy as np
 import xarray as xr
 from dask.distributed import Client, progress, wait
-from distributed import Future
-
 from data_processing.dask_utils import no_cluster, temp_cluster
+from distributed import Future
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +46,7 @@ def validate_dataset_format(dataset: xr.Dataset) -> None:
         raise ValueError("Dataset must have a name attribute to identify it")
 
 
-def validate_time_range(dataset: xr.Dataset, start_time: str, end_time: str) -> Tuple[str, str]:
+def validate_time_range(dataset: xr.Dataset, start_time: str, end_time: str) -> tuple[str, str]:
     """
     Ensure that all selected times are in the passed dataset.
 
@@ -90,7 +89,7 @@ def validate_time_range(dataset: xr.Dataset, start_time: str, end_time: str) -> 
 
 def clip_dataset_to_zarr_bounds(
     dataset: xr.Dataset,
-    bounds: Tuple[float, float, float, float] | np.ndarray[tuple[int], np.dtype[np.float64]],
+    bounds: tuple[float, float, float, float] | np.ndarray[tuple[int], np.dtype[np.float64]],
     start_time: str,
     end_time: str,
 ) -> xr.Dataset:
@@ -148,7 +147,7 @@ def clip_dataset_to_zarr_bounds(
 
 def clip_dataset_to_bounds(
     dataset: xr.Dataset,
-    bounds: Tuple[float, float, float, float] | np.ndarray[tuple[int], np.dtype[np.float64]],
+    bounds: tuple[float, float, float, float] | np.ndarray[tuple[int], np.dtype[np.float64]],
     start_time: str,
     end_time: str,
 ) -> xr.Dataset:
