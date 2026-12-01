@@ -59,6 +59,8 @@ function updateCliCommand() {
   const endDate = document.getElementById("end-time").value.split("T")[0];
   let command = `-i ${workflowInput}`;
   if (isGageInput()) command += " --gage";
+  // nexus is the CLI default, and --gage always subsets by catchment.
+  else if (getSubsetType() === "catchment") command += " --subset_type catchment";
   command += ` -sfr --start ${startDate} --end ${endDate}`;
   const models = getSelectedModels();
   if (models.length) command += ` --models ${models.join(" ")}`;
@@ -79,6 +81,13 @@ function getSelectedModels() {
   const chain =
     select.value === "custom" ? document.getElementById("model-custom").value : select.value;
   return chain.split(/[\s,]+/).filter(Boolean);
+}
+
+// The Subset type radio: "nexus" (everything into the downstream nexus) or
+// "catchment" (everything into the selected catchment), as the CLI's
+// --subset_type takes.
+function getSubsetType() {
+  return document.getElementById("radio-nexus").checked ? "nexus" : "catchment";
 }
 
 function isRoutingEnabled() {
@@ -546,6 +555,8 @@ function initWorkflowForm() {
   // Recompute the upstream highlight when the subset type changes.
   on("radio-nexus", "change", updateUpstreamHighlight);
   on("radio-catchment", "change", updateUpstreamHighlight);
+  on("radio-nexus", "change", updateCliCommand);
+  on("radio-catchment", "change", updateCliCommand);
 
   on("zoom-selection", "click", zoomToSelection);
   on("copy-to-clip", "click", copyCliCommand);

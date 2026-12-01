@@ -108,7 +108,7 @@ async function subset() {
         return;
     }
 
-    const subsetType = document.getElementById("radio-nexus").checked ? "nexus" : "catchment";
+    const subsetType = getSubsetType();
     const started = performance.now();
 
     setStepButtonsDisabled(true);
@@ -391,6 +391,7 @@ async function runWorkflow() {
             start_time: times.startTime,
             end_time: times.endTime,
             source: document.getElementById("datasource-toggle").checked ? "aorc" : "nwm",
+            subset_type: getSubsetType(),
             models: getSelectedModels(),
             routing: isRoutingEnabled()
         })

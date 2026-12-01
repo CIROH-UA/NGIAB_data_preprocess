@@ -379,6 +379,13 @@ def run_cli():
     if data.get("input_type") == "gage":
         cmd.append("--gage")
 
+    # Honour the Subset type radio, as the Subset step button does.
+    subset_type = data.get("subset_type")
+    if subset_type:
+        if subset_type not in ("nexus", "catchment"):
+            return jsonify({"error": f"Unknown subset_type: {subset_type}"}), 400
+        cmd += ["--subset_type", subset_type]
+
     cmd += ["--start", data["start_time"].split("T")[0]]
     cmd += ["--end", data["end_time"].split("T")[0]]
 
