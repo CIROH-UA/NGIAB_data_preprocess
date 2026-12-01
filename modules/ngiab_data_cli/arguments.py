@@ -1,10 +1,72 @@
 import argparse
+import logging
 from datetime import datetime
+
+from data_processing.create_realization import MODEL_REGISTRY
 
 # Constants
 DATE_FORMAT = "%Y-%m-%d"  # used for datetime parsing
 DATE_FORMAT2 = "%Y-%m-%d %H:%M"  # used for datetime parsing
 DATE_FORMAT_HINT = "YYYY-MM-DD"  # printed in help message
+
+logger = logging.getLogger(__name__)
+
+# Single-model flags from before --models existed, mapped to the model chain each one
+# used to build. All of them included t-route. Any other --<model> flag that matches a
+# MODEL_REGISTRY key is treated as --models <model>.
+LEGACY_MODEL_FLAGS = {
+    "lstm": ["lstm"],
+    "lstm_rust": ["lstm_rust"],
+    "dhbv2": ["dhbv2"],
+    "dhbv2_daily": ["dhbv2_daily"],
+    "summa": ["summa"],
+    "snow17": ["sloth", "snow17", "nom", "cfe"],
+    "sacsma": ["snow17", "nom", "sac-sma"],
+}
+
+
+def _legacy_flag_models(arg: str) -> list[str] | None:
+    """Return the model chain for a legacy --<model> flag, or None if it isn't one."""
+    if not arg.startswith("--") or "=" in arg:
+        return None
+    name = arg[2:]
+    for candidate in (name, name.replace("-", "_"), name.replace("_", "-")):
+        if candidate in LEGACY_MODEL_FLAGS:
+            return LEGACY_MODEL_FLAGS[candidate]
+        if candidate in MODEL_REGISTRY:
+            return [candidate]
+    return None
+
+
+def _apply_legacy_model_flags(
+    parser: argparse.ArgumentParser, args: argparse.Namespace, unknown: list[str]
+) -> None:
+    """Translate old single-model flags (e.g. --lstm) into --models, with a warning.
+
+    Anything else left unparsed is reported the same way argparse would report it.
+    """
+    legacy = [(arg, models) for arg in unknown if (models := _legacy_flag_models(arg))]
+    leftover = [arg for arg in unknown if not _legacy_flag_models(arg)]
+    if leftover:
+        parser.error(f"unrecognized arguments: {' '.join(leftover)}")
+    if not legacy:
+        return
+
+    flags = " ".join(arg for arg, _ in legacy)
+    if args.models:
+        parser.error(f"{flags} cannot be combined with --models; use --models only")
+    if len(legacy) > 1:
+        parser.error(
+            f"only one model flag can be used at a time, got {flags}; use --models instead"
+        )
+
+    arg, models = legacy[0]
+    args.models = models
+    logger.warning(
+        "%s is deprecated and will be removed in a future release; treating it as --models %s",
+        arg,
+        " ".join(models),
+    )
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -25,7 +87,10 @@ def parse_arguments() -> argparse.Namespace:
         "--input_feature",
         "--input_file",
         type=str,
-        help="ID of feature to subset, providing a prefix will automatically convert to catid, \n e.g. cat-5173 or gage-01646500 or wb-1234",
+        help=(
+            "ID of feature to subset, providing a prefix will automatically convert to catid, \n"
+            + "e.g. cat-5173 or gage-01646500 or wb-1234"
+        ),
     )
     group.add_argument(
         "--vpu",
@@ -69,7 +134,10 @@ def parse_arguments() -> argparse.Namespace:
         "-g",
         "--gage",
         action="store_true",
-        help="Use gage ID instead of catid, expects a single gage ID via the cli \n e.g. python -m ngiab_data_cli -i 01646500 -g -s",
+        help=(
+            "Use gage ID instead of catid, expects a single gage ID via the cli \n "
+            + "e.g. python -m ngiab_data_cli -i 01646500 -g -s"
+        ),
     )
     parser.add_argument(
         "-s",
@@ -113,7 +181,10 @@ def parse_arguments() -> argparse.Namespace:
         "-o",
         "--output_name",
         type=str,
-        help="Custom data output folder name in lieu of the default, which is the ID of the input feature",
+        help=(
+            "Custom data output folder name in lieu of the default, which is the ID of the "
+            + "input feature"
+        ),
     )
     parser.add_argument(
         "-D",
@@ -121,42 +192,31 @@ def parse_arguments() -> argparse.Namespace:
         action="store_true",
         help="enable debug logging",
     )
-    models = parser.add_mutually_exclusive_group(required=False)
 
-    models.add_argument(
-        "--lstm",
-        action="store_true",
-        help="enable LSTM model realization and forcings",
+    parser.add_argument(
+        "--models",
+        type=str,
+        nargs="+",
+        help=(
+            "List of models to couple together in the order of execution, e.g. "
+            + "--models sloth nom cfe"
+        ),
+        choices=list(MODEL_REGISTRY.keys()),
     )
-    models.add_argument(
-        "--lstm_rust",
-        action="store_true",
-        help="enable experimental high speed Rust bindings of LSTM model realization and forcings",
+
+    parser.add_argument(
+        "--no-routing",
+        "--no_routing",
+        dest="routing",
+        action="store_false",
+        help=(
+            "disable t-route. The t-route config is still generated and the realization's "
+            + '"routing" key is written as "no_routing"; rename it back to re-enable routing'
+        ),
     )
-    models.add_argument(
-        "--dhbv2",
-        action="store_true",
-        help="enable hourly dHBV2 model realization and forcings",
-    )
-    models.add_argument(
-        "--dhbv2_daily",
-        action="store_true",
-        help="enable daily dHBV2 model realization and forcings",
-    )
-    models.add_argument(
-        "--summa",
-        action="store_true",
-        help="enable SUMMA model realization and forcings",
-    )
-    models.add_argument(
-        "--snow17",
-        action="store_true",
-        help="enable SNOW-17 model realization and forcings",
-    )
-    models.add_argument(
-        "--sacsma",
-        action="store_true",
-        help="enable SAC-SMA model realization and forcings",
+    # routing used to be opt-in with --routing; it's now the default, so accept and ignore it
+    parser.add_argument(
+        "--routing", dest="routing_flag", action="store_true", help=argparse.SUPPRESS
     )
 
     parser.add_argument(
@@ -171,7 +231,7 @@ def parse_arguments() -> argparse.Namespace:
         "--validate", action="store_true", help="Run every missing step required to run ngiab"
     )
     parser.add_argument(
-        "--eval", action="store_true", help="Evaluate perforance of the model after running"
+        "--eval", action="store_true", help="Evaluate performance of the model after running"
     )
     parser.add_argument(
         "--vis", "--visualise", action="store_true", help="Visualize the model output"
@@ -192,7 +252,10 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument(
         "--subset_type",
         type=str,
-        help="By nexus: get everything flowing into the downstream nexus of the selected catchment. By catchment: get everything flowing into the selected catchment.",
+        help=(
+            "By nexus: get everything flowing into the downstream nexus of the selected "
+            + "catchment. By catchment: get everything flowing into the selected catchment."
+        ),
         choices=["nexus", "catchment"],
         default="nexus",
     )
@@ -209,7 +272,14 @@ def parse_arguments() -> argparse.Namespace:
         help="Number of Dask workers for forcings/data processing (default: auto)",
     )
 
-    args = parser.parse_args()
+    args, unknown = parser.parse_known_args()
+    _apply_legacy_model_flags(parser, args, unknown)
+
+    if args.routing_flag:
+        if not args.routing:
+            parser.error("--routing and --no-routing cannot be used together")
+        logger.warning("--routing is no longer needed, routing is on by default")
+    del args.routing_flag
 
     if args.all:
         args.subset = True

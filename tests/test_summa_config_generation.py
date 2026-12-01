@@ -2,24 +2,24 @@
 
 import difflib
 import json
-import shutil
+import os
 from datetime import datetime
 from pathlib import Path
-import os
 
 import numpy as np
 import pandas as pd
 import pytest
 import xarray as xr
 
-from data_processing.create_realization import (
-    get_hru_order,
-    make_summa_attributes,
-    make_summa_trialParams,
-    make_summa_coldState,
-    make_summa_config,
+from data_processing.create_configs import (  # pylint: disable=no-name-in-module
+    _get_hru_order as get_hru_order,
+    _make_summa_attributes as make_summa_attributes,
+    _make_summa_trialParams as make_summa_trialParams,
+    _make_summa_coldState as make_summa_coldState,
+    _make_summa_config_suite as make_summa_config_suite,
 )
 from data_processing.file_paths import FilePaths
+from golden_utils import SUMMA_GAGE_FORCING_IDS as GAGE_FORCING_IDS
 
 GOLDEN_GPKG_DIR = Path(__file__).parent / "golden" / "geopackage"
 GOLDEN_CONFIG_DIR = Path(__file__).parent / "golden" / "config"
@@ -79,96 +79,6 @@ def _check_against_golden(produced: dict, golden_file: Path, label: str) -> None
         )
 
 
-GAGE_FORCING_IDS = [
-    "cat-2861379",
-    "cat-2861380",
-    "cat-2861387",
-    "cat-2861414",
-    "cat-2861421",
-    "cat-2861429",
-    "cat-2861431",
-    "cat-2861436",
-    "cat-2861438",
-    "cat-2861442",
-    "cat-2861446",
-    "cat-2861447",
-    "cat-2861449",
-    "cat-2861452",
-    "cat-2861453",
-    "cat-2861471",
-    "cat-2861472",
-    "cat-2861475",
-    "cat-2861488",
-    "cat-2861382",
-    "cat-2861383",
-    "cat-2861384",
-    "cat-2861385",
-    "cat-2861388",
-    "cat-2861389",
-    "cat-2861391",
-    "cat-2861419",
-    "cat-2861420",
-    "cat-2861423",
-    "cat-2861427",
-    "cat-2861430",
-    "cat-2861433",
-    "cat-2861439",
-    "cat-2861457",
-    "cat-2861458",
-    "cat-2861468",
-    "cat-2861477",
-    "cat-2861478",
-    "cat-2861485",
-    "cat-2861474",
-    "cat-2861487",
-    "cat-2861476",
-    "cat-2861486",
-    "cat-2861484",
-    "cat-2861480",
-    "cat-2861482",
-    "cat-2861481",
-    "cat-2861483",
-    "cat-2861479",
-    "cat-2861473",
-    "cat-2861470",
-    "cat-2861469",
-    "cat-2861467",
-    "cat-2861466",
-    "cat-2861381",
-    "cat-2861462",
-    "cat-2861464",
-    "cat-2861463",
-    "cat-2861465",
-    "cat-2861461",
-    "cat-2861459",
-    "cat-2861460",
-    "cat-2861455",
-    "cat-2861456",
-    "cat-2861454",
-    "cat-2861451",
-    "cat-2861450",
-    "cat-2861448",
-    "cat-2861445",
-    "cat-2861444",
-    "cat-2861441",
-    "cat-2861443",
-    "cat-2861440",
-    "cat-2861437",
-    "cat-2861435",
-    "cat-2861434",
-    "cat-2861432",
-    "cat-2861386",
-    "cat-2861428",
-    "cat-2861426",
-    "cat-2861425",
-    "cat-2861424",
-    "cat-2861390",
-    "cat-2861422",
-    "cat-2861415",
-    "cat-2861417",
-    "cat-2861418",
-    "cat-2861416",
-]
 GAGE_HRU_IDS = [int(gid.split("-")[1]) for gid in GAGE_FORCING_IDS]
 
 
@@ -271,47 +181,6 @@ def _check_dataset_against_golden(ds: xr.Dataset, golden_file: Path) -> None:
         assert ds.attrs.get(key) == value, f"attr {key!r}: {ds.attrs.get(key)!r} != {value!r}"
 
 
-def _generate_summa_config(cat_id: str, forcing_path: Path, tmp_root: Path, monkeypatch) -> dict:
-    monkeypatch.setattr(FilePaths, "get_working_dir", classmethod(lambda cls: Path(tmp_root)))
-    output_dir = Path(tmp_root) / "config"
-
-    summa_model_config = output_dir / "model_config" / "SUMMA"
-    summa_model_config.mkdir(parents=True, exist_ok=True)
-
-    for path in FilePaths.summa_file_dir.glob("*"):
-        if not path.is_file() or path.suffix == ".nc":
-            continue
-        if path.name == "fileManager.txt":
-            template = path.read_text()
-            (summa_model_config / path.name).write_text(
-                template.format(
-                    start_time=FIXED_START.strftime("%Y-%m-%d %H:%M:%S"),
-                    end_time=FIXED_END.strftime("%Y-%m-%d %H:%M:%S"),
-                )
-            )
-        else:
-            shutil.copy(path, summa_model_config / path.name)
-
-    hru_ids = get_hru_order(forcing_path)
-    make_summa_attributes(hru_ids, GEOPACKAGE_FIXTURES[cat_id]).to_netcdf(
-        summa_model_config / "attributes.nc"
-    )
-    make_summa_trialParams(
-        hru_ids, int((FIXED_END - FIXED_START).total_seconds() / 3600)
-    ).to_netcdf(summa_model_config / "trialParams.nc")
-    ds, encoding = make_summa_coldState(hru_ids)
-    ds.to_netcdf(summa_model_config / "coldState.nc", encoding=encoding)
-    make_summa_config(hru_ids, output_dir)
-
-    produced = {}
-    for f in sorted(output_dir.rglob("*")):
-        if f.is_file() and f.suffix != ".nc":
-            produced[str(f.relative_to(output_dir))] = _normalize(
-                f.read_text(encoding="utf-8", errors="replace"), output_dir
-            )
-    return produced
-
-
 @pytest.fixture(name="cat_1555522_forcing_output")
 def cat_1555522_forcing_output_fixture(tmp_path, monkeypatch):
     """Sets up reference forcing file."""
@@ -410,35 +279,6 @@ def test_make_summa_trialParams_netcdf_matches_expected(tmp_path):  # pylint: di
         _check_dataset_against_golden(actual_ds, GOLDEN_NC_DIR / "cat-1555522-trialParams.json")
 
 
-def test_summa_config_generation_matches_golden(cat_1555522_forcing_output, tmp_path, monkeypatch):
-    """Checks all non-netCDF config files."""
-    produced = _generate_summa_config(
-        "cat-1555522", cat_1555522_forcing_output["forcings_nc"], tmp_path, monkeypatch
-    )
-    _check_against_golden(produced, GOLDEN_SUMMA_FILE, "cat-1555522")
-
-
-def test_summa_config_generation_produces_expected_artifacts(
-    cat_1555522_forcing_output, tmp_path, monkeypatch
-):
-    """Checks that all non-netCDF files exist."""
-    produced = _generate_summa_config(
-        "cat-1555522", cat_1555522_forcing_output["forcings_nc"], tmp_path, monkeypatch
-    )
-    assert "cat_config/SUMMA/cat-1555522.input" in produced
-    assert "model_config/SUMMA/fileManager.txt" in produced
-    assert "model_config/SUMMA/README.md" in produced
-    assert "model_config/SUMMA/forcingFileList.txt" in produced
-    assert "model_config/SUMMA/basinParamInfo.txt" in produced
-    assert "model_config/SUMMA/localParamInfo.txt" in produced
-    assert "model_config/SUMMA/modelDecisions.txt" in produced
-    assert "model_config/SUMMA/outputControl.txt" in produced
-    assert "model_config/SUMMA/TBL_GENPARM.TBL" in produced
-    assert "model_config/SUMMA/TBL_MPTABLE.TBL" in produced
-    assert "model_config/SUMMA/TBL_SOILPARM.TBL" in produced
-    assert "model_config/SUMMA/TBL_VEGPARM.TBL" in produced
-
-
 def test_gage_get_hru_order_returns_expected_ids(gage_10109001_forcing_output):
     """Checks get_hru_order for a multi-catchment simulation."""
     ids = get_hru_order(gage_10109001_forcing_output["forcings_nc"])
@@ -484,38 +324,94 @@ def test_gage_make_summa_trialParams_matches_golden(tmp_path):  # pylint: disabl
         _check_dataset_against_golden(actual, GOLDEN_NC_DIR / "gage-10109001-trialParams.json")
 
 
-def test_gage_summa_config_generation_matches_golden(
-    gage_10109001_forcing_output, tmp_path, monkeypatch
-):
-    """Checks that the multi-catchment non-netCDF files match the reference."""
-    produced = _generate_summa_config(
-        "gage-10109001", gage_10109001_forcing_output["forcings_nc"], tmp_path, monkeypatch
+# ---------------------------------------------------------------------------
+# Integration tests for _make_summa_config_suite.
+#
+# The tests above exercise the SUMMA netCDF leaf functions directly. These call the
+# real modular entry point, _make_summa_config_suite (create_configs.py), so an
+# orchestration bug (wrong glob, wrong hydrofabric source, a dropped
+# setup_run_folders, or fileManager templating drift) is caught.
+# ---------------------------------------------------------------------------
+
+
+def _run_summa_config_suite(cat_id: str, gpkg: Path, monkeypatch) -> tuple[dict, FilePaths]:
+    """Invokes the real make_summa_config_suite and returns (produced, paths).
+
+    Assumes the caller's forcing fixture has already pointed get_working_dir at
+    the tmp working dir and written forcings.nc. conus_hydrofabric is redirected
+    to the subset geopackage fixture -- make_summa_config_suite reads attributes
+    straight off FilePaths.conus_hydrofabric, which is not shippable in tests.
+    """
+    monkeypatch.setattr(FilePaths, "conus_hydrofabric", gpkg)
+
+    make_summa_config_suite(cat_id, FIXED_START, FIXED_END)
+
+    paths = FilePaths(cat_id)
+    output_dir = paths.config_dir
+    produced = {}
+    for f in sorted(output_dir.rglob("*")):
+        if f.is_file() and f.suffix != ".nc":
+            produced[str(f.relative_to(output_dir))] = _normalize(
+                f.read_text(encoding="utf-8", errors="replace"), output_dir
+            )
+    return produced, paths
+
+
+def test_summa_config_suite_matches_golden(cat_1555522_forcing_output, monkeypatch):  # pylint: disable=unused-argument
+    """The suite produces the same non-netCDF config files as the local helper."""
+    produced, _ = _run_summa_config_suite(
+        "cat-1555522", GEOPACKAGE_FIXTURES["cat-1555522"], monkeypatch
+    )
+    _check_against_golden(produced, GOLDEN_SUMMA_FILE, "cat-1555522")
+
+
+def test_summa_config_suite_writes_expected_netcdf(cat_1555522_forcing_output, monkeypatch):  # pylint: disable=unused-argument
+    """The suite wires the netCDF writers to summa_model_config with correct inputs."""
+    _, paths = _run_summa_config_suite(
+        "cat-1555522", GEOPACKAGE_FIXTURES["cat-1555522"], monkeypatch
+    )
+    model_config = paths.summa_model_config
+
+    for name in ("attributes", "coldState", "trialParams"):
+        with xr.open_dataset(model_config / f"{name}.nc") as ds:
+            _check_dataset_against_golden(ds, GOLDEN_NC_DIR / f"cat-1555522-{name}.json")
+
+
+def test_summa_config_suite_sets_up_run_folders(cat_1555522_forcing_output, monkeypatch):  # pylint: disable=unused-argument
+    """The suite must call setup_run_folders(['outputs/summa']); the helper never did."""
+    _, paths = _run_summa_config_suite(
+        "cat-1555522", GEOPACKAGE_FIXTURES["cat-1555522"], monkeypatch
+    )
+    for folder in ("outputs/summa", "outputs/ngen", "outputs/troute", "metadata"):
+        assert (paths.subset_dir / folder).is_dir(), f"missing run folder: {folder}"
+
+
+def test_summa_config_suite_templates_file_manager(cat_1555522_forcing_output, monkeypatch):  # pylint: disable=unused-argument
+    """fileManager.txt is templated with the run dates and no placeholders remain.
+
+    make_summa_config_suite formats the template with raw datetime objects, so
+    this also pins the str(datetime) rendering the golden was generated against.
+    """
+    produced, _ = _run_summa_config_suite(
+        "cat-1555522", GEOPACKAGE_FIXTURES["cat-1555522"], monkeypatch
+    )
+    file_manager = produced["model_config/SUMMA/fileManager.txt"]
+    assert "{start_time}" not in file_manager
+    assert "{end_time}" not in file_manager
+    assert f"simStartTime         '{FIXED_START}'" in file_manager
+    assert f"simEndTime           '{FIXED_END}'" in file_manager
+
+
+def test_gage_summa_config_suite_matches_golden(gage_10109001_forcing_output, monkeypatch):  # pylint: disable=unused-argument
+    """The multi-catchment gage config assembled by the real suite matches golden."""
+    produced, paths = _run_summa_config_suite(
+        "gage-10109001", GEOPACKAGE_FIXTURES["gage-10109001"], monkeypatch
     )
     _check_against_golden(produced, GOLDEN_GAGE_SUMMA_FILE, "gage-10109001")
 
-
-def test_gage_summa_config_generation_produces_expected_artifacts(
-    gage_10109001_forcing_output, tmp_path, monkeypatch
-):
-    """Checks that all non-netCDF files for a multi-catchment simulation were generated."""
-    produced = _generate_summa_config(
-        "gage-10109001", gage_10109001_forcing_output["forcings_nc"], tmp_path, monkeypatch
-    )
     cat_inputs = [k for k in produced if k.startswith("cat_config/SUMMA/") and k.endswith(".input")]
     assert len(cat_inputs) == len(GAGE_HRU_IDS)
-    assert "cat_config/SUMMA/cat-2861379.input" in produced  # first in HRU order
-    assert "cat_config/SUMMA/cat-2861416.input" in produced  # last in HRU order
-    for name in (
-        "fileManager.txt",
-        "README.md",
-        "forcingFileList.txt",
-        "basinParamInfo.txt",
-        "localParamInfo.txt",
-        "modelDecisions.txt",
-        "outputControl.txt",
-        "TBL_GENPARM.TBL",
-        "TBL_MPTABLE.TBL",
-        "TBL_SOILPARM.TBL",
-        "TBL_VEGPARM.TBL",
-    ):
-        assert f"model_config/SUMMA/{name}" in produced
+    with xr.open_dataset(paths.summa_model_config / "attributes.nc") as ds:
+        assert ds.sizes["hru"] == len(GAGE_HRU_IDS)
+        assert int(ds["hruId"].values[0]) == GAGE_HRU_IDS[0]
+        assert int(ds["hruId"].values[-1]) == GAGE_HRU_IDS[-1]
