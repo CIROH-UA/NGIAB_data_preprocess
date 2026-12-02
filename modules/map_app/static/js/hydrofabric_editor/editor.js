@@ -7,17 +7,28 @@
 //   container  an element to render the panel into
 //   config     how to read those sources (see DEFAULT_CONFIG and README.md)
 //   backend    optional { load(): Promise<patch[]>, save(patches): Promise,
-//              clear(): Promise, nextNexusIds(): Promise<{terminal, coastal}> }
+//              clear(): Promise, nextNexusIds(): Promise<{terminal, coastal}>,
+//              drainsInto(patches, from, into): Promise<boolean> }
 //              (each optional; save rejects to refuse; nextNexusIds gives the
-//              first unused "tnx-N"/"cnx-N" ids after the saved patches)
+//              first unused "tnx-N"/"cnx-N" ids after the saved patches;
+//              drainsInto checks loops against the whole network when the
+//              loaded tiles can't, see drainsIntoNow)
 //   onClose    optional, called when the panel's Back button is pressed
 
 import { lineEnds, nearestOnFeatures } from "./geometry.js";
 import { ConnectivityTool } from "./connectivity_tool.js";
+import { LegendControl } from "./legend.js";
 import { MoveGageTool } from "./move_gage_tool.js";
-import { PATCH_FORMAT_VERSION, PatchStack, deriveState, describePatch } from "./patches.js";
+import {
+  PATCH_FORMAT_VERSION,
+  PatchStack,
+  deriveState,
+  describePatch,
+  reverseFlowpathPatch,
+} from "./patches.js";
+import { ReverseFlowTool } from "./reverse_flow_tool.js";
 
-export const DEFAULT_TOOLS = [MoveGageTool, ConnectivityTool];
+export const DEFAULT_TOOLS = [MoveGageTool, ConnectivityTool, ReverseFlowTool];
 
 export const DEFAULT_CONFIG = {
   // Tools only act at or above this zoom, where flowpaths are distinguishable.
@@ -34,7 +45,9 @@ export const DEFAULT_CONFIG = {
     // Feature -> the hydrofabric id of what it drains into: a flowpath
     // ("wb-N") or a terminal/coastal nexus ("tnx-N", "cnx-N"), or null.
     downstreamOf: (feature) => feature.properties.toid ? `wb-${feature.properties.toid}` : null,
-    // Optional (a, b) -> whether flowpath feature a is upstream of b.
+    // Optional (a, b) -> whether flowpath feature a is upstream of b in the
+    // unedited network. Lets loop checks skip along the network without
+    // every flowpath on the way being loaded.
     isUpstreamOf: null,
   },
   gages: {
@@ -73,11 +86,24 @@ export class HydrofabricEditor extends EventTarget {
     this.tools = tools.map((Tool) => new Tool(this));
     this.activeTool = null;
     this.isOpen = false;
+    // Entries in the menu shown on right-clicking a flowpath, with any tool:
+    // { label(id, editor) -> string, run(number, editor) }. Add to it to
+    // extend the menu.
+    this.flowpathActions = [
+      {
+        label: (id, editor) =>
+          editor.state.reversed.has(id) ? "Restore original direction" : "Reverse flow direction",
+        run: (number, editor) => editor.reverseFlowpath(number),
+      },
+    ];
 
     this.#state = null;
     this.#ends = new Map();
+    this.#features = new Map();
+    this.#remoteChecks = new Map();
     this.stack.addEventListener("change", () => {
       this.#state = null;
+      this.#remoteChecks = new Map(); // answers were for the old patches
       if (this.activeTool?.active) this.activeTool.refresh();
       this.#renderHistory();
       this.dispatchEvent(new Event("change"));
@@ -87,8 +113,12 @@ export class HydrofabricEditor extends EventTarget {
 
   #state;
   #ends;
+  #features;
+  #remoteChecks;
   #ui = {};
   #savedLoaded = false;
+  #menu = null;
+  #legend = new LegendControl();
   #viewDirty = false;
   #mapListeners = [];
 
@@ -113,7 +143,11 @@ export class HydrofabricEditor extends EventTarget {
       this.#ends.clear();
       if (this.activeTool?.active) this.activeTool.refresh();
     });
+    this.#listen("contextmenu", this.#onContextMenu);
+    this.#listen("movestart", () => this.#closeMenu());
     document.addEventListener("keydown", this.#onKey);
+    document.addEventListener("mousedown", this.#onDocumentPress, true);
+    this.map.addControl(this.#legend, "bottom-left");
     this.selectTool((this.activeTool ?? this.tools[0]).constructor.id);
     this.#checkZoom();
     this.#renderHistory();
@@ -133,7 +167,10 @@ export class HydrofabricEditor extends EventTarget {
     this.activeTool?.deactivate();
     for (const [event, handler] of this.#mapListeners) this.map.off(event, handler);
     this.#mapListeners = [];
+    this.#closeMenu();
+    this.map.removeControl(this.#legend);
     document.removeEventListener("keydown", this.#onKey);
+    document.removeEventListener("mousedown", this.#onDocumentPress, true);
     this.container.hidden = true;
     this.isOpen = false;
   }
@@ -141,6 +178,7 @@ export class HydrofabricEditor extends EventTarget {
   selectTool(id) {
     const tool = this.tools.find((t) => t.constructor.id === id);
     if (!tool) return;
+    this.#closeMenu();
     if (this.activeTool?.active) this.activeTool.deactivate();
     this.activeTool = tool;
     if (this.isOpen) tool.activate();
@@ -149,6 +187,7 @@ export class HydrofabricEditor extends EventTarget {
       button.classList.toggle("btn-active", button.dataset.tool === id);
     }
     this.#ui.help.textContent = tool.help ?? "";
+    this.#legend.show(tool.constructor.label, tool.legend);
     const controls = tool.controls?.() ?? [];
     this.#ui.controls.replaceChildren(...controls);
     this.#ui.controls.hidden = !controls.length;
@@ -198,6 +237,17 @@ export class HydrofabricEditor extends EventTarget {
     }
   }
 
+  // Reverse a flowpath's direction, or restore it if it's reversed.
+  reverseFlowpath(number) {
+    const id = this.config.ids.flowpath(number);
+    const restoring = this.state.reversed.has(id);
+    this.stack.push(reverseFlowpathPatch({ id }));
+    this.setStatus(
+      restoring ? `Restored ${id}'s original direction.` : `Reversed ${id}'s direction.`,
+      "ok"
+    );
+  }
+
   // The id for a new terminal ("tnx-N") or coastal ("cnx-N") nexus: the next
   // after the backend's (which counts the saved patches) and this session's.
   async nextNexusId(type) {
@@ -235,6 +285,7 @@ export class HydrofabricEditor extends EventTarget {
     const groups = new Map();
     for (const feature of this.map.queryRenderedFeatures(box, { layers })) {
       if (feature.id == null) continue;
+      this.#remember(feature);
       if (!groups.has(feature.id)) groups.set(feature.id, []);
       groups.get(feature.id).push(feature);
     }
@@ -265,16 +316,168 @@ export class HydrofabricEditor extends EventTarget {
     });
   }
 
-  // A flowpath's first and last points ({ start, end } as [lon, lat]), or
-  // null if its tiles aren't loaded.
+  // A flowpath's feature ({ id, properties }) from this session's cache or the
+  // loaded tiles, or null.
+  flowpathFeature(number) {
+    if (!this.#features.has(number)) {
+      const [feature] = this.flowpathFeatures(number);
+      if (!feature) return null;
+      this.#remember(feature);
+    }
+    return this.#features.get(number);
+  }
+
+  // Keep a flowpath's attributes (not its tile geometry) for loop checks
+  // after its tiles are unloaded.
+  #remember(feature) {
+    if (!this.#features.has(feature.id)) {
+      this.#features.set(feature.id, { id: feature.id, properties: feature.properties });
+    }
+  }
+
+  // Whether flowpath `from` drains, eventually, into flowpath `into` in the
+  // network as currently edited (the applied patches over the tiles' toids):
+  // true, false, or null when a flowpath on the way isn't loaded. Connecting
+  // `into` to drain into `from` would make a loop exactly when this is true.
+  drainsInto(from, into) {
+    const { ids, flowpaths } = this.config;
+    const edited = this.state.downstream;
+    const featureOf = (id) => this.flowpathFeature(ids.flowpathNumber(id));
+    const seen = new Set();
+    let at = from;
+    while (at !== into) {
+      if (!at?.startsWith("wb-")) return false; // left the network
+      if (seen.has(at)) return false; // an existing loop that skips `into`
+      seen.add(at);
+      if (edited.has(at)) {
+        at = edited.get(at);
+        continue;
+      }
+      const feature = featureOf(at);
+      if (!feature) return null;
+      if (!flowpaths.isUpstreamOf) {
+        at = flowpaths.downstreamOf(feature);
+        continue;
+      }
+      // Follow the unedited network to the first flowpath on the way that
+      // matters: `into`, or one whose downstream was edited. The ones it
+      // passes through are nested, so the first is upstream of the rest.
+      const stops = [];
+      for (const id of [into, ...edited.keys()]) {
+        const stop = featureOf(id);
+        if (!stop) return null;
+        if (flowpaths.isUpstreamOf(feature, stop)) stops.push([id, stop]);
+      }
+      if (!stops.length) return false; // reaches the outlet untouched
+      [at] = stops.find(([, a]) => stops.every(([, b]) => a === b || flowpaths.isUpstreamOf(a, b))) ?? stops[0];
+    }
+    return true;
+  }
+
+  // drainsInto, asking the backend when the loaded tiles can't tell: true or
+  // false, undefined while the backend is being asked (a "checked" event
+  // fires when it answers), or null if it can't be asked or failed.
+  drainsIntoNow(from, into) {
+    const local = this.drainsInto(from, into);
+    if (local !== null || !this.backend?.drainsInto) return local;
+    const check = this.#remoteCheck(from, into);
+    return check.done ? check.value : undefined;
+  }
+
+  // drainsIntoNow, waiting for the backend if it's being asked.
+  async whenDrainsInto(from, into) {
+    const now = this.drainsIntoNow(from, into);
+    return now === undefined ? this.#remoteCheck(from, into).promise : now;
+  }
+
+  #remoteCheck(from, into) {
+    const key = `${from} ${into}`;
+    let check = this.#remoteChecks.get(key);
+    if (!check) {
+      check = { done: false, value: null };
+      check.promise = this.backend
+        .drainsInto(this.stack.applied, from, into)
+        .then((drains) => Boolean(drains))
+        .catch((err) => {
+          console.warn(`Couldn't check whether ${from} drains into ${into}:`, err);
+          return null;
+        })
+        .then((value) => {
+          Object.assign(check, { done: true, value });
+          this.dispatchEvent(new Event("checked"));
+          return value;
+        });
+      this.#remoteChecks.set(key, check);
+    }
+    return check;
+  }
+
+  // A flowpath's first (upstream) and last (downstream) points ({ start,
+  // end } as [lon, lat]), swapped if a patch reversed it, or null if its
+  // tiles aren't loaded.
   flowpathEnds(number) {
     if (!this.#ends.has(number)) {
       const ends = lineEnds(this.flowpathFeatures(number), this.#project);
       if (!ends) return null; // not cached: it may load later
       this.#ends.set(number, ends);
     }
-    return this.#ends.get(number);
+    const ends = this.#ends.get(number);
+    return this.state.reversed.has(this.config.ids.flowpath(number))
+      ? { start: ends.end, end: ends.start }
+      : ends;
   }
+
+  // ---- Flowpath right-click menu ----------------------------------------------
+
+  #onContextMenu = (e) => {
+    this.#closeMenu();
+    if (this.activeTool?.dragging || this.map.getZoom() < this.config.minZoom) return;
+    const hit = this.nearestFlowpath(e.point, this.config.hitRadius);
+    if (!hit || !this.flowpathActions.length) return;
+    e.preventDefault();
+    e.originalEvent?.preventDefault();
+
+    const id = this.config.ids.flowpath(hit.number);
+    const menu = document.createElement("div");
+    menu.className = "hfe-menu";
+    menu.setAttribute("role", "menu");
+    const title = document.createElement("div");
+    title.className = "hfe-menu-title";
+    title.textContent = id;
+    menu.append(title);
+    for (const action of this.flowpathActions) {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "hfe-menu-item";
+      item.setAttribute("role", "menuitem");
+      item.textContent = action.label(id, this);
+      item.addEventListener("click", () => {
+        this.#closeMenu();
+        action.run(hit.number, this);
+      });
+      menu.append(item);
+    }
+
+    const container = this.map.getContainer();
+    container.append(menu);
+    // Keep it inside the map.
+    const x = Math.min(e.point.x, container.clientWidth - menu.offsetWidth - 4);
+    const y = Math.min(e.point.y, container.clientHeight - menu.offsetHeight - 4);
+    menu.style.left = `${Math.max(0, x)}px`;
+    menu.style.top = `${Math.max(0, y)}px`;
+    this.#menu = menu;
+    menu.querySelector(".hfe-menu-item")?.focus();
+  };
+
+  #closeMenu() {
+    this.#menu?.remove();
+    this.#menu = null;
+  }
+
+  // A press anywhere outside the menu closes it.
+  #onDocumentPress = (e) => {
+    if (this.#menu && !this.#menu.contains(e.target)) this.#closeMenu();
+  };
 
   // ---- Panel -----------------------------------------------------------------
 
@@ -302,7 +505,8 @@ export class HydrofabricEditor extends EventTarget {
       e.preventDefault();
       this.stack.redo();
     } else if (e.key === "Escape") {
-      this.activeTool?.cancel();
+      if (this.#menu) this.#closeMenu();
+      else this.activeTool?.cancel();
     }
   };
 

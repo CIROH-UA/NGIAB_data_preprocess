@@ -30,6 +30,16 @@ const backend = {
   async nextNexusIds() {
     return requestJson("/hydrofabric_next_nexus_ids");
   },
+  // Whether flowpath `from` drains into `into` with `patches` (every patch in
+  // effect) applied, checked against the whole network graph.
+  async drainsInto(patches, from, into) {
+    const result = await requestJson("/hydrofabric_drains_into", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ patches, from, into }),
+    });
+    return result.drains;
+  },
   async save(patches) {
     return requestJson("/hydrofabric_patches", {
       method: "POST",

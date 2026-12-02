@@ -173,3 +173,110 @@
 .hfe-controls[hidden] {
   display: none;
 }
+
+/* Right-click menu on a flowpath, positioned over the map. */
+.hfe-menu {
+  position: absolute;
+  z-index: 10;
+  min-width: 190px;
+  padding: 4px;
+  background: var(--color-base-100, #fff);
+  color: var(--color-base-content, #222);
+  border: 1px solid var(--border-color, #ccc);
+  border-radius: 8px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
+  font-size: 0.875rem;
+}
+
+.hfe-menu-title {
+  padding: 4px 10px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  opacity: 0.65;
+}
+
+.hfe-menu-item {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  text-align: left;
+  border-radius: 5px;
+  background: none;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.hfe-menu-item:hover,
+.hfe-menu-item:focus-visible {
+  background: var(--color-base-300, #eee);
+  outline: none;
+}
+
+/* Legend for the active tool, in the map's bottom-left control corner. */
+.hfe-legend {
+  padding: 8px 12px 10px;
+  background: color-mix(in srgb, var(--color-base-200, #fff) 90%, transparent);
+  backdrop-filter: blur(4px);
+  color: var(--color-base-content, #222);
+  border: 1px solid var(--color-neutral, #ccc);
+  border-radius: 10px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+  font-size: 0.78rem;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.hfe-legend[hidden] {
+  display: none;
+}
+
+.hfe-legend-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 0;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0.75;
+  cursor: pointer;
+}
+
+.hfe-legend-toggle::after {
+  content: "▾";
+  margin-left: auto;
+}
+
+.hfe-legend.collapsed .hfe-legend-toggle::after {
+  content: "▸";
+}
+
+.hfe-legend-list {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.hfe-legend.collapsed .hfe-legend-list {
+  display: none;
+}
+
+.hfe-legend-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hfe-legend-list svg {
+  flex-shrink: 0;
+}

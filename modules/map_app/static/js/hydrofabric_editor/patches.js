@@ -23,6 +23,10 @@
 //     Make flowpath `id` drain into `to` instead of `from`: a flowpath, or a
 //     terminal/coastal nexus. Downstream follows the network's toid, not the
 //     geometry.
+//
+//   reverse_flowpath { id }
+//     Reverse flowpath `id`'s geometry (its vertex order), so its first point
+//     is the other end. Connectivity is unchanged. A second one undoes it.
 
 export const PATCH_FORMAT_VERSION = 1;
 
@@ -38,6 +42,10 @@ export function setDownstreamPatch({ id, from, to }) {
   return { op: "set_downstream", id, from: from ?? null, to: to ?? null };
 }
 
+export function reverseFlowpathPatch({ id }) {
+  return { op: "reverse_flowpath", id };
+}
+
 // A one-line, human-readable description of a patch.
 export function describePatch(patch) {
   switch (patch.op) {
@@ -47,6 +55,8 @@ export function describePatch(patch) {
       return `Add ${patch.type} nexus ${patch.id}`;
     case "set_downstream":
       return `Connect ${patch.id} → ${patch.to} (was ${patch.from ?? "?"})`;
+    case "reverse_flowpath":
+      return `Reverse ${patch.id}'s direction`;
     default:
       return `${patch.op} ${JSON.stringify(patch)}`;
   }
@@ -57,10 +67,12 @@ export function describePatch(patch) {
 //   gages:      Map gage -> { flowpath, location }   where each moved gage now is
 //   downstream: Map flowpath -> what it drains into (a flowpath or nexus id)
 //   nexuses:    Map nexus id -> { type, location }   added terminal/coastal nexuses
+//   reversed:   Set of flowpaths whose geometry runs the other way
 export function deriveState(patches) {
   const gages = new Map();
   const downstream = new Map();
   const nexuses = new Map();
+  const reversed = new Set();
   for (const patch of patches) {
     if (patch.op === "move_gage") {
       gages.set(patch.gage, { flowpath: patch.to, location: patch.location ?? null });
@@ -68,9 +80,11 @@ export function deriveState(patches) {
       nexuses.set(patch.id, { type: patch.type, location: patch.location });
     } else if (patch.op === "set_downstream") {
       downstream.set(patch.id, patch.to);
+    } else if (patch.op === "reverse_flowpath") {
+      if (!reversed.delete(patch.id)) reversed.add(patch.id);
     }
   }
-  return { gages, downstream, nexuses };
+  return { gages, downstream, nexuses, reversed };
 }
 
 // Patches already saved to the backend, then this session's edits with an

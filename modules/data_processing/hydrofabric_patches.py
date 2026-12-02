@@ -18,6 +18,10 @@ by USGS site number ("10154200").
       Make flowpath `id` drain into `to`: a flowpath (through its inflow
       nexus, created for a headwater that has none) or a terminal/coastal
       nexus. A nexus nothing drains into any more is removed.
+  reverse_flowpath {id}
+      Reverse the order of flowpath `id`'s vertices, so its geometry runs
+      the other way (its first vertex is its upstream end). Connectivity is
+      unchanged. Reversing it again undoes it.
 
 Saved patches are kept in a log (FilePaths.hydrofabric_patches) and take
 effect when subsetting from the CONUS hydrofabric: connectivity edits are
@@ -40,7 +44,7 @@ from pathlib import Path
 import igraph as ig
 import pyproj
 from data_processing.file_paths import FilePaths
-from shapely.geometry import Point
+from shapely.geometry import LineString, MultiLineString, Point
 from shapely.wkb import dumps as wkb_dumps
 from shapely.wkb import loads as wkb_loads
 
@@ -135,11 +139,17 @@ def _check_set_downstream(patch: dict) -> None:
         raise PatchError(f"{to} can't drain into itself")
 
 
+def _check_reverse_flowpath(patch: dict) -> None:
+    if not _is_flowpath_id(patch.get("id")):
+        raise PatchError(f"'id' must be a flowpath id like wb-123, not {patch.get('id')!r}")
+
+
 # op -> shape check for one patch of that op
 CHECKS = {
     "move_gage": _check_move_gage,
     "add_nexus": _check_add_nexus,
     "set_downstream": _check_set_downstream,
+    "reverse_flowpath": _check_reverse_flowpath,
 }
 
 
@@ -215,6 +225,16 @@ def gage_flowpaths(patches: list[dict]) -> dict[str, str]:
     return {p["gage"]: p["to"] for p in patches if p.get("op") == "move_gage"}
 
 
+def reversed_flowpaths(patches: list[dict]) -> set[str]:
+    """The flowpaths the patches leave reversed (reversed an odd number of
+    times)."""
+    reversed_ = set()
+    for p in patches:
+        if p.get("op") == "reverse_flowpath":
+            reversed_ ^= {p["id"]}
+    return reversed_
+
+
 def _final_downstreams(patches: list[dict]) -> dict[str, str]:
     """Flowpath -> what the patches finally make it drain into."""
     return {p["id"]: p["to"] for p in patches if p.get("op") == "set_downstream"}
@@ -287,6 +307,34 @@ def apply_connectivity(graph: ig.Graph, edits) -> ig.Graph:
     return graph
 
 
+def drains_into(graph: ig.Graph, patches: list[dict], from_: str, into: str) -> bool:
+    """Whether flowpath `from_` drains, eventually, into flowpath `into` in the
+    network graph with the patches' connectivity edits (so connecting `into`
+    to drain into `from_` would make a loop). Walks downstream from `from_`
+    on the unedited graph, following the patches' downstreams where they
+    apply, so it doesn't need a patched copy of the graph. Raises PatchError
+    if `from_` or a flowpath on the way isn't in the network."""
+    downstream = _final_downstreams(patches)
+    seen = set()
+    at = from_
+    while at != into:
+        if not _is_flowpath_id(at) or at == OUTLET or at in seen:
+            return False  # left the network, or an existing loop skipping `into`
+        seen.add(at)
+        if at in downstream:
+            at = downstream[at]
+            continue
+        vertex = _vertex(graph, at)
+        if vertex is None:
+            raise PatchError(f"{at} is not in the network")
+        nexuses = graph.successors(vertex.index)
+        flowpaths = graph.successors(nexuses[0]) if nexuses else []
+        if not flowpaths:
+            return False
+        at = graph.vs[flowpaths[0]]["name"]
+    return True
+
+
 # ---- Subset geopackages ---------------------------------------------------------
 
 
@@ -296,19 +344,36 @@ def _point_blob(x: float, y: float, srs_id: int) -> bytes:
     return b"GP\x00\x01" + struct.pack("<i", srs_id) + wkb_dumps(Point(x, y), byte_order=1)
 
 
-def _blob_first_point(blob: bytes) -> tuple[float, float]:
-    """The first vertex of a GeoPackage (multi)linestring blob."""
-    envelope_size = [0, 32, 48, 48, 64][(blob[3] & 14) >> 1]
-    geometry = wkb_loads(blob[8 + envelope_size :])
+def _split_blob(blob: bytes) -> tuple[bytes, object]:
+    """A GeoPackage geometry blob's header (with its envelope) and geometry."""
+    header_size = 8 + [0, 32, 48, 48, 64][(blob[3] & 14) >> 1]
+    return blob[:header_size], wkb_loads(blob[header_size:])
+
+
+def _blob_end_point(blob: bytes, last: bool = False) -> tuple[float, float]:
+    """The first (or last) vertex of a GeoPackage (multi)linestring blob."""
+    geometry = _split_blob(blob)[1]
     if geometry.geom_type == "MultiLineString":
-        geometry = geometry.geoms[0]
-    return geometry.coords[0][:2]
+        geometry = geometry.geoms[-1 if last else 0]
+    return geometry.coords[-1 if last else 0][:2]
 
 
-def _ensure_nexus(con, src, nexus: str, to: str, added: dict, vpuid) -> None:
+def _reversed_blob(blob: bytes) -> bytes:
+    """A GeoPackage (multi)linestring blob with its vertex order reversed.
+    The header and envelope stay valid: the geometry covers the same area."""
+    header, geometry = _split_blob(blob)
+    if geometry.geom_type == "MultiLineString":
+        geometry = MultiLineString([g.coords[::-1] for g in reversed(geometry.geoms)])
+    else:
+        geometry = LineString(geometry.coords[::-1])
+    return header + wkb_dumps(geometry, byte_order=1)
+
+
+def _ensure_nexus(con, src, nexus: str, to: str, added: dict, vpuid, reversed_=()) -> None:
     """Make sure the subset has `nexus`: copied from the source hydrofabric
     with its spatial index and network rows if it's there, else created (a
-    headwater's inflow nexus at its first vertex, or an added one)."""
+    headwater's inflow nexus at its upstream end, the first vertex unless
+    it's in `reversed_`, or an added one)."""
     if con.execute("SELECT 1 FROM nexus WHERE id = ?", (nexus,)).fetchone():
         return
     row = src.execute("SELECT * FROM nexus WHERE id = ?", (nexus,)).fetchone()
@@ -330,7 +395,7 @@ def _ensure_nexus(con, src, nexus: str, to: str, added: dict, vpuid) -> None:
         flowpath = src.execute("SELECT geom, vpuid FROM flowpaths WHERE id = ?", (to,)).fetchone()
         if flowpath is None:
             raise PatchError(f"{to} is not in the hydrofabric")
-        x, y = _blob_first_point(flowpath[0])
+        x, y = _blob_end_point(flowpath[0], last=to in reversed_)
         toid, vpuid = to, flowpath[1]
     else:
         patch = added.get(nexus)
@@ -369,6 +434,7 @@ def _apply_connectivity_to_subset(con, src, patches: list[dict]) -> None:
     table that records it, then drop nexuses nothing in the subset drains
     into any more."""
     added = {p["id"]: p for p in patches if p.get("op") == "add_nexus"}
+    reversed_ = reversed_flowpaths(patches)
     tables = _tables(con)
     vacated = set()
     for flowpath, to in _final_downstreams(patches).items():
@@ -381,7 +447,7 @@ def _apply_connectivity_to_subset(con, src, patches: list[dict]) -> None:
         nexus = downstream_nexus(to)
         if old == nexus:
             continue
-        _ensure_nexus(con, src, nexus, to, added, vpuid)
+        _ensure_nexus(con, src, nexus, to, added, vpuid, reversed_)
         nexus_type, row_type = _nexus_kind(nexus)
 
         con.execute("UPDATE flowpaths SET toid = ? WHERE id = ?", (nexus, flowpath))
@@ -418,6 +484,16 @@ def _apply_connectivity_to_subset(con, src, patches: list[dict]) -> None:
         ).fetchone()
         if not drains_in:
             _remove_nexus(con, nexus)
+
+
+def _apply_reversals_to_subset(con, patches: list[dict]) -> None:
+    """Reverse the geometry of each reversed flowpath in the subset."""
+    for flowpath in sorted(reversed_flowpaths(patches)):
+        row = con.execute("SELECT geom FROM flowpaths WHERE id = ?", (flowpath,)).fetchone()
+        if row is not None and row[0] is not None:
+            con.execute(
+                "UPDATE flowpaths SET geom = ? WHERE id = ?", (_reversed_blob(row[0]), flowpath)
+            )
 
 
 def _apply_gage_moves_to_subset(con, patches: list[dict]) -> None:
@@ -457,6 +533,7 @@ def apply_patches_to_subset(gpkg: Path, patches: list[dict], hydrofabric: Path) 
                     "Simulations don't use them.",
                     gpkg,
                 )
+            _apply_reversals_to_subset(con, patches)
             _apply_gage_moves_to_subset(con, patches)
     finally:
         src.close()
@@ -520,6 +597,21 @@ def next_nexus_ids(hydrofabric: Path, patches: list[dict]) -> dict[str, str]:
     return {kind: f"{prefix}-{highest[prefix] + 1}" for prefix, kind in NEW_NEXUS_TYPES.items()}
 
 
+def check_reversals(hydrofabric: Path, patches: list[dict]) -> None:
+    """Each reversed flowpath is in the hydrofabric."""
+    con = sqlite3.connect(f"file:{hydrofabric}?mode=ro", uri=True)
+    try:
+        for i, patch in enumerate(patches, 1):
+            if patch.get("op") != "reverse_flowpath":
+                continue
+            if not con.execute("SELECT 1 FROM flowpaths WHERE id = ?", (patch["id"],)).fetchone():
+                raise PatchError(
+                    f"patch {i} (reverse_flowpath): {patch['id']} is not in the hydrofabric"
+                )
+    finally:
+        con.close()
+
+
 def check_new_nexuses(hydrofabric: Path, patches: list[dict]) -> None:
     """Each added nexus has an id nothing else has."""
     seen = set()
@@ -541,9 +633,10 @@ def check_new_nexuses(hydrofabric: Path, patches: list[dict]) -> None:
 
 def _edit_snapshot(gpkg: Path, patches: list[dict]) -> dict[str, object]:
     """What the hydrofabric says about everything the patches refer to: each
-    flowpath's (toid, gage), each nexus's toid (None if missing), and the
-    flowpaths each gage is on."""
-    flowpaths, nexuses, gages = set(), set(), set()
+    flowpath's (toid, gage), each nexus's toid (None if missing), the
+    flowpaths each gage is on, and the ends of each reversed flowpath (so a
+    re-digitized one isn't reversed back)."""
+    flowpaths, nexuses, gages, reversed_ = set(), set(), set(), set()
     for patch in patches:
         if patch.get("op") == "move_gage":
             gages.add(patch["gage"])
@@ -553,6 +646,9 @@ def _edit_snapshot(gpkg: Path, patches: list[dict]) -> dict[str, object]:
         elif patch.get("op") == "set_downstream":
             for id_ in (patch["id"], patch.get("from"), patch.get("to")):
                 (flowpaths if _is_flowpath_id(id_) else nexuses).add(id_)
+        elif patch.get("op") == "reverse_flowpath":
+            flowpaths.add(patch["id"])
+            reversed_.add(patch["id"])
     flowpaths.discard(None)
     nexuses.discard(None)
 
@@ -573,9 +669,20 @@ def _edit_snapshot(gpkg: Path, patches: list[dict]) -> dict[str, object]:
                 'SELECT id FROM "flowpath-attributes" WHERE gage = ? ORDER BY id', (gage,)
             ).fetchall()
             snapshot[f"gage {gage}"] = [r[0] for r in rows]
+        for flowpath in sorted(reversed_):
+            row = con.execute("SELECT geom FROM flowpaths WHERE id = ?", (flowpath,)).fetchone()
+            if row and row[0] is not None:
+                start, end = _blob_end_point(row[0]), _blob_end_point(row[0], last=True)
+                snapshot[f"{flowpath} direction"] = f"runs {_xy(start)} to {_xy(end)}"
+            else:
+                snapshot[f"{flowpath} direction"] = None
     finally:
         con.close()
     return snapshot
+
+
+def _xy(point) -> str:
+    return f"({point[0]:.1f}, {point[1]:.1f})"
 
 
 def changed_edit_ids(old_gpkg: Path, new_gpkg: Path, patches: list[dict]) -> list[str]:
@@ -596,6 +703,8 @@ def changed_edit_ids(old_gpkg: Path, new_gpkg: Path, patches: list[dict]) -> lis
             return "missing"
         if key.startswith("gage "):
             return "on " + (", ".join(value) or "no flowpath")
+        if key.endswith(" direction"):
+            return value
         if isinstance(value, str):
             return f"toid {value}"
         toid, gage = value

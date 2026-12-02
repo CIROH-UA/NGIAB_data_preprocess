@@ -27,11 +27,13 @@ from data_processing.datasets import load_aorc_zarr, load_v3_retrospective_zarr
 from data_processing.file_paths import FilePaths
 from data_processing.forcings import create_forcings
 from data_processing.gpkg_utils import gage_id_from_input, get_cat_from_gage_id
-from data_processing.graph_utils import get_network_graph, get_upstream_ids
+from data_processing.graph_utils import get_graph, get_network_graph, get_upstream_ids
 from data_processing.hydrofabric_patches import (
     PatchError,
     check_gage_moves,
     check_new_nexuses,
+    check_reversals,
+    drains_into,
     load_patch_log,
     next_nexus_ids,
     validate_patches,
@@ -444,6 +446,7 @@ def save_hydrofabric_patches():
             patches = load_patch_log() + new_patches
             check_gage_moves(hydrofabric_path, patches)
             check_new_nexuses(hydrofabric_path, patches)
+            check_reversals(hydrofabric_path, patches)
             # Builds (and caches) the patched network graph that subsets will
             # use, which checks the connectivity edits make a valid network.
             get_network_graph(hydrofabric_path, FilePaths.hydrofabric_graph, patches)
@@ -453,6 +456,26 @@ def save_hydrofabric_patches():
         write_patch_log(patches)
     logger.info("Saved %d hydrofabric edit(s); %d in total", len(new_patches), len(patches))
     return jsonify({"saved": len(new_patches), "total": len(patches)}), 200
+
+
+# POST {patches, from, into}: whether flowpath `from` drains into flowpath
+# `into` with these patches (all of those in effect, saved and unsaved)
+# applied, i.e. whether connecting `into` to drain into `from` would make a
+# loop. The editor asks when the tiles it has loaded can't tell it.
+@main.route("/hydrofabric_drains_into", methods=["POST"])
+def hydrofabric_drains_into():
+    data = json.loads(request.data.decode("utf-8"))
+    hydrofabric_path = FilePaths.conus_hydrofabric
+    if not hydrofabric_path.exists():
+        return jsonify({"error": f"Hydrofabric not found at {hydrofabric_path}"}), 404
+    try:
+        patches = data.get("patches", [])
+        validate_patches(patches)
+        graph = get_graph(hydrofabric_path, FilePaths.hydrofabric_graph)
+        drains = drains_into(graph, patches, str(data.get("from")), str(data.get("into")))
+    except PatchError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"drains": drains}), 200
 
 
 @main.route("/hydrofabric_patches", methods=["DELETE"])

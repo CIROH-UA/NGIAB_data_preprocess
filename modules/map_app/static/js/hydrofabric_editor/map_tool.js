@@ -7,7 +7,8 @@ export const EMPTY_COLLECTION = Object.freeze({ type: "FeatureCollection", featu
 export const MATCH_NONE = ["==", ["literal", 1], 0];
 
 export class MapTool {
-  // Subclasses set: static id, static label, and a `help` string.
+  // Subclasses set: static id, static label, a `help` string, and optionally
+  // `legend` entries for what they draw (see legend.js).
   constructor(editor) {
     this.editor = editor;
     this.map = editor.map;
@@ -81,12 +82,19 @@ export class MapTool {
 
   #stopDrag = null;
 
+  // Whether a mousedown/touchstart map event can start a drag: a left button
+  // press or a single touch (a right press opens the editor's menu instead).
+  static isDragPress(e) {
+    if (e.type === "touchstart") return e.points?.length === 1;
+    return (e.originalEvent?.button ?? 0) === 0;
+  }
+
   // Start a press-and-drag gesture from a mousedown/touchstart map event:
   // stops the map panning and routes moves to onMove(e) and the release to
   // onEnd(e) (e is null when the drag was cancelled).
   startDrag(e, onMove, onEnd) {
+    if (!MapTool.isDragPress(e)) return false;
     const isTouch = e.type === "touchstart";
-    if (isTouch && e.points?.length !== 1) return false;
     e.preventDefault();
     const moveEvent = isTouch ? "touchmove" : "mousemove";
     const endEvent = isTouch ? "touchend" : "mouseup";

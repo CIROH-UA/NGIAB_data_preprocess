@@ -10,7 +10,7 @@ import pyproj
 import pytest
 from data_processing.file_paths import FilePaths
 from data_processing.gpkg_utils import get_cat_from_gage_id
-from data_processing.graph_utils import get_network_graph, get_upstream_ids
+from data_processing.graph_utils import get_graph, get_network_graph, get_upstream_ids
 from data_processing.hydrofabric_patches import (
     PatchError,
     apply_patches_to_subset,
@@ -18,6 +18,8 @@ from data_processing.hydrofabric_patches import (
     changed_edit_ids,
     check_gage_moves,
     check_new_nexuses,
+    check_reversals,
+    drains_into,
     load_patch_log,
     next_nexus_ids,
     patches_for,
@@ -178,6 +180,10 @@ def add_nexus(id_, location=(-111.75, 41.75)):
 
 def move(gage, to, from_=None):
     return {"op": "move_gage", "gage": gage, "from": from_, "to": to, "location": [0, 0]}
+
+
+def reverse(id_):
+    return {"op": "reverse_flowpath", "id": id_}
 
 
 # ---- Connectivity, through the graph -------------------------------------------
@@ -395,6 +401,90 @@ def test_gage_moves_are_checked_against_the_source(hydrofabric):
         check_gage_moves(gpkg, [move("10154200", "wb-2"), move("01646500", "wb-2")])
 
 
+# ---- Loop checks --------------------------------------------------------------------
+
+
+def test_drains_into_follows_the_network(hydrofabric):
+    graph = get_graph(*hydrofabric)
+    assert drains_into(graph, [], "wb-1", "wb-5")
+    assert not drains_into(graph, [], "wb-5", "wb-1")
+    assert not drains_into(graph, [], "wb-1", "wb-8")  # the other network
+
+
+def test_drains_into_follows_edits_in_effect(hydrofabric):
+    graph = get_graph(*hydrofabric)
+    # Reverse wb-1 -> wb-3 -> wb-5: wb-1 out first, then wb-3 -> wb-1.
+    edits = [downstream("wb-1", "wb-5"), downstream("wb-3", "wb-1")]
+    assert drains_into(graph, edits, "wb-3", "wb-5")  # through wb-1 now
+    assert not drains_into(graph, edits, "wb-1", "wb-3")  # so wb-3 -> ... is fine
+    assert drains_into(graph, edits, "wb-2", "wb-1")  # wb-2 -> wb-3 -> wb-1
+    assert not drains_into(graph, [downstream("wb-1", "wb-8")], "wb-1", "wb-5")
+
+
+def test_every_edit_the_checker_allows_is_accepted_when_saving(hydrofabric):
+    """The check and apply_connectivity agree: an edit drains_into calls
+    loop-free is saved, and one it calls a loop is refused."""
+    graph = get_graph(*hydrofabric)
+    edits = [downstream("wb-1", "wb-5")]
+    for id_, to in [("wb-3", "wb-1"), ("wb-5", "wb-1"), ("wb-1", "wb-3")]:
+        loop = drains_into(graph, edits, to, id_)
+        attempt = edits + [downstream(id_, to)]
+        if loop:
+            with pytest.raises(PatchError, match="loop"):
+                get_network_graph(*hydrofabric, patches=attempt)
+        else:
+            get_network_graph(*hydrofabric, patches=attempt)
+
+
+def test_drains_into_unknown_flowpath_is_an_error(hydrofabric):
+    with pytest.raises(PatchError, match="wb-99 is not in the network"):
+        drains_into(get_graph(*hydrofabric), [], "wb-99", "wb-5")
+
+
+# ---- Reversed flowpaths --------------------------------------------------------------
+
+
+def flowpath_coords(q, id_):
+    geom = q.one("SELECT geom FROM flowpaths WHERE id = ?", id_)
+    return list(wkb_loads(geom[8:]).coords)
+
+
+def test_reversed_flowpath_geometry_runs_the_other_way(subset_of):
+    q = subset_of([reverse("wb-3")])
+    assert flowpath_coords(q, "wb-3") == [(3500, 0), (3000, 0)]
+    assert flowpath_coords(q, "wb-1") == [(1000, 0), (1500, 0)]
+    # Connectivity is unchanged.
+    assert q.one("SELECT toid FROM flowpaths WHERE id = 'wb-3'") == "nex-5"
+
+
+def test_reversing_twice_restores_the_geometry(subset_of):
+    q = subset_of([reverse("wb-3"), reverse("wb-3")])
+    assert flowpath_coords(q, "wb-3") == [(3000, 0), (3500, 0)]
+
+
+def test_reversed_multilinestring_reverses_its_parts_too(tmp_path):
+    from data_processing.hydrofabric_patches import _blob_end_point, _reversed_blob
+    from shapely.geometry import MultiLineString
+
+    line = blob(MultiLineString([[(0, 0), (1, 0)], [(1, 0), (2, 1)]]))
+    flipped = _reversed_blob(line)
+    assert list(wkb_loads(flipped[8:]).geoms[0].coords) == [(2, 1), (1, 0)]
+    assert _blob_end_point(flipped) == (2, 1)
+    assert _blob_end_point(flipped, last=True) == (0, 0)
+
+
+def test_connecting_into_a_reversed_headwater_puts_its_nexus_at_the_upstream_end(subset_of):
+    q = subset_of([reverse("wb-7"), downstream("wb-4", "wb-7")])
+    geom = q.one("SELECT geom FROM nexus WHERE id = 'nex-7'")
+    assert wkb_loads(geom[8:]).coords[0] == (7500, 0)
+
+
+def test_reversals_are_checked_against_the_source(hydrofabric):
+    check_reversals(hydrofabric[0], [reverse("wb-3")])
+    with pytest.raises(PatchError, match="patch 2 .*wb-99 is not in the hydrofabric"):
+        check_reversals(hydrofabric[0], [reverse("wb-3"), reverse("wb-99")])
+
+
 # ---- New nexus ids ----------------------------------------------------------------
 
 
@@ -430,6 +520,7 @@ def test_added_nexus_ids_must_be_new(hydrofabric):
         (add_nexus("tnx-5") | {"id": "nex-3"}, "tnx-123 or cnx-123"),
         (add_nexus("tnx-5") | {"type": "coastal"}, "must have type 'terminal'"),
         (add_nexus("tnx-5") | {"location": [1]}, r"\[lon, lat\]"),
+        (reverse("nex-3"), "flowpath id"),
     ],
 )
 def test_malformed_patches_are_rejected(patch, message):
@@ -514,6 +605,17 @@ def test_added_nexus_id_taken_by_the_new_version_is_reported(hydrofabric, new_ve
     assert changed_edit_ids(hydrofabric[0], new_version[0], edits) == [
         "tnx-1000000003: missing -> toid wb-0"
     ]
+
+
+def test_redigitized_reversed_flowpath_is_reported(hydrofabric, new_version):
+    new_version[1](
+        "UPDATE flowpaths SET geom = ? WHERE id = 'wb-3'",
+        blob(LineString([(3500, 0), (3000, 0)])),
+    )
+    assert changed_edit_ids(hydrofabric[0], new_version[0], [reverse("wb-3")]) == [
+        "wb-3 direction: runs (3000.0, 0.0) to (3500.0, 0.0) -> runs (3500.0, 0.0) to (3000.0, 0.0)"
+    ]
+    assert changed_edit_ids(hydrofabric[0], new_version[0], EDITS) == []
 
 
 def test_unreadable_current_version_is_reported(tmp_path, new_version):

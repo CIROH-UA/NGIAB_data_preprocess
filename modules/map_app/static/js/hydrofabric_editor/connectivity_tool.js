@@ -7,6 +7,7 @@
 // patch. A placed nexus nothing drains into is discarded when subsetting.
 
 import { EMPTY_COLLECTION, MATCH_NONE, MapTool } from "./map_tool.js";
+import { ARROW_IMAGE, addFlowArrows, ensureArrowImage, setReversedArrows } from "./flow_arrows.js";
 import { screenDistance } from "./geometry.js";
 import { addNexusPatch, setDownstreamPatch } from "./patches.js";
 
@@ -27,7 +28,6 @@ const NEXUS_TYPES = {
   coastal: "Coastal nexus: the flowpaths draining into it end at the coast.",
 };
 
-const ARROW_IMAGE = "hfe-flow-arrow";
 const OVERLAY = "hfe-conn-overlay";
 const L = {
   arrows: "hfe-conn-arrows",
@@ -35,6 +35,7 @@ const L = {
   target: "hfe-conn-target",
   dashed: "hfe-conn-lines-dashed",
   solid: "hfe-conn-lines-solid",
+  lineArrows: "hfe-conn-line-arrows",
   points: "hfe-conn-points",
   nexuses: "hfe-conn-nexuses",
 };
@@ -48,6 +49,17 @@ export class ConnectivityTool extends MapTool {
     "should drain into; the line snaps to that flowpath's upstream end. To make " +
     "flowpaths leave the network, add a terminal or coastal nexus and drag them onto " +
     "it; one nothing drains into is discarded. Pink lines are connections you've changed.";
+
+  legend = [
+    { swatch: "arrow", color: COLORS.arrows, label: "Flow direction" },
+    { swatch: "line", color: COLORS.source, label: "Hovered / dragged flowpath" },
+    { swatch: "line", color: COLORS.target, label: "Where it drains / drop target" },
+    { swatch: "line", color: COLORS.invalid, label: "Can't connect (loop)" },
+    { swatch: "connection", color: COLORS.hover, label: "Where it drains" },
+    { swatch: "connection", color: COLORS.patched, label: "Changed connection" },
+    { swatch: "dot", color: COLORS.terminal, label: "Added terminal nexus" },
+    { swatch: "dot", color: COLORS.coastal, label: "Added coastal nexus" },
+  ];
 
   #hover = null; // { number, features: [...] } drawn for the hovered flowpath
   #overlay = { hover: [], drag: [], patched: [], nexuses: [] };
@@ -70,9 +82,6 @@ export class ConnectivityTool extends MapTool {
 
   setup() {
     const { flowpaths, minZoom } = this.config;
-    if (!this.map.hasImage(ARROW_IMAGE)) {
-      this.map.addImage(ARROW_IMAGE, arrowImage(32), { sdf: true, pixelRatio: 2 });
-    }
     this.addSource(OVERLAY, { type: "geojson", data: EMPTY_COLLECTION });
 
     const fpLayer = (id, paint, extra = {}) =>
@@ -94,24 +103,7 @@ export class ConnectivityTool extends MapTool {
       { "line-color": COLORS.target, "line-width": 5, "line-opacity": 0.8 },
       { type: "line", filter: MATCH_NONE, layout: { "line-cap": "round" } }
     );
-    // Arrow glyphs along each line, pointing from its first vertex to its
-    // last: the flowpath's digitized direction.
-    fpLayer(
-      L.arrows,
-      { "icon-color": COLORS.arrows, "icon-halo-color": "#ffffff", "icon-halo-width": 1 },
-      {
-        type: "symbol",
-        layout: {
-          "symbol-placement": "line",
-          "symbol-spacing": 60,
-          "icon-image": ARROW_IMAGE,
-          "icon-size": ["interpolate", ["linear"], ["zoom"], 9, 0.6, 14, 1],
-          "icon-allow-overlap": true,
-          "icon-ignore-placement": true,
-          "icon-rotation-alignment": "map",
-        },
-      }
-    );
+    addFlowArrows(this, L.arrows, COLORS.arrows);
 
     this.addLayer({
       id: L.dashed,
@@ -134,6 +126,35 @@ export class ConnectivityTool extends MapTool {
       paint: {
         "line-color": ["case", ["get", "valid"], COLORS.drag, COLORS.invalid],
         "line-width": 3,
+      },
+    });
+    // An arrow at the middle of each connection line, pointing the way it
+    // drains (lines run from the upstream flowpath's end to where it drains).
+    // Lines too short to fit one go without.
+    ensureArrowImage(this.map);
+    this.addLayer({
+      id: L.lineArrows,
+      type: "symbol",
+      source: OVERLAY,
+      filter: ["==", ["geometry-type"], "LineString"],
+      layout: {
+        "symbol-placement": "line-center",
+        "icon-image": ARROW_IMAGE,
+        "icon-size": 1.1,
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true,
+        "icon-rotation-alignment": "map",
+      },
+      paint: {
+        "icon-color": [
+          "match",
+          ["get", "kind"],
+          "patched", COLORS.patched,
+          "drag", ["case", ["get", "valid"], COLORS.drag, COLORS.invalid],
+          COLORS.hover,
+        ],
+        "icon-halo-color": "#ffffff",
+        "icon-halo-width": 1.5,
       },
     });
     this.addLayer({
@@ -195,8 +216,9 @@ export class ConnectivityTool extends MapTool {
   // hovered one, whose downstream may have just changed).
   refresh() {
     const { ids } = this.config;
-    const { downstream, nexuses } = this.editor.state;
+    const { downstream, nexuses, reversed } = this.editor.state;
     const drainsInto = new Set(downstream.values());
+    setReversedArrows(this.map, L.arrows, [...reversed].map(ids.flowpathNumber));
 
     this.#overlay.nexuses = [...nexuses].map(([id, { type, location }]) =>
       point(location, { kind: "nexus", id, type, connected: drainsInto.has(id) })
@@ -372,6 +394,7 @@ export class ConnectivityTool extends MapTool {
   // ---- Dragging a connection ----
 
   #onPress(e) {
+    if (!MapTool.isDragPress(e)) return;
     if (this.#placing || this.map.getZoom() < this.config.minZoom) return;
     const source = this.editor.nearestFlowpath(e.point, this.config.hitRadius);
     const sourceEnds = source && this.editor.flowpathEnds(source.number);
@@ -382,13 +405,20 @@ export class ConnectivityTool extends MapTool {
     const current = this.#downstream(source.number, source.features[0]);
     this.#overlay.hover = [];
     let target = null;
+    let lastMove = null;
+    // Redraw when the backend answers a loop check this drag is waiting on.
+    const onChecked = () => {
+      if (target?.pending && lastMove) onMove(lastMove);
+    };
+    this.editor.addEventListener("checked", onChecked);
 
     const onMove = (moveEvent) => {
+      lastMove = moveEvent;
       target = this.#snapTarget(moveEvent.point, source, current);
       const end = target?.point ?? moveEvent.lngLat.toArray();
       const valid = Boolean(target?.valid);
       this.#overlay.drag = [line(sourceEnds.end, end, { kind: "drag", valid })];
-      if (target) this.#overlay.drag.push(point(target.point, { kind: "snap", valid }));
+      if (target?.point) this.#overlay.drag.push(point(target.point, { kind: "snap", valid }));
       this.#highlight(source.number, this.#flowpathNumber(target?.id), valid);
       this.#render();
       this.editor.setStatus(
@@ -398,11 +428,20 @@ export class ConnectivityTool extends MapTool {
       );
     };
 
-    const onEnd = (endEvent) => {
+    const onEnd = async (endEvent) => {
+      this.editor.removeEventListener("checked", onChecked);
       this.#overlay.drag = [];
       this.#hover = null;
       this.#highlight(null, null);
       this.#render();
+      if (endEvent && target?.pending) {
+        // Dropped before the backend answered: wait for it.
+        this.editor.setStatus(`Checking ${sourceId} → ${target.id} for loops…`);
+        if (await this.editor.whenDrainsInto(target.id, sourceId)) {
+          this.editor.setStatus(loopMessage(sourceId, target.id), "warn");
+          return;
+        }
+      }
       if (!endEvent) {
         this.editor.setStatus("Connection cancelled.");
       } else if (target?.valid) {
@@ -419,9 +458,11 @@ export class ConnectivityTool extends MapTool {
   // What a connection dragged to screen point p snaps to: an added nexus
   // within snapRadius, else the flowpath under the cursor, else the one whose
   // first point is within snapRadius. Returns { id, point, valid, message }
-  // or null.
+  // or null; point is null (the line follows the cursor rather than snapping)
+  // when the connection would make a loop, so it plainly can't be made, and
+  // pending is set while the backend is still being asked.
   #snapTarget(p, source, current) {
-    const { hitRadius, snapRadius, ids, flowpaths } = this.config;
+    const { hitRadius, snapRadius, ids } = this.config;
     const sourceId = ids.flowpath(source.number);
 
     const nexus = this.#nexusAt(p, snapRadius);
@@ -441,18 +482,18 @@ export class ConnectivityTool extends MapTool {
     const hit = this.editor.nearestFlowpath(p, hitRadius, source.number);
     if (hit) {
       const ends = this.editor.flowpathEnds(hit.number);
-      if (ends) best = { number: hit.number, point: ends.start, feature: hit.features[0] };
+      if (ends) best = { number: hit.number, point: ends.start };
     }
     if (!best) {
       let bestDistance = snapRadius;
-      for (const [number, features] of this.editor.renderedFlowpaths(p, snapRadius)) {
+      for (const [number] of this.editor.renderedFlowpaths(p, snapRadius)) {
         if (number === source.number) continue;
         const ends = this.editor.flowpathEnds(number);
         if (!ends) continue;
         const d = screenDistance(this.map.project(ends.start), p);
         if (d <= bestDistance) {
           bestDistance = d;
-          best = { number, point: ends.start, feature: features[0] };
+          best = { number, point: ends.start };
         }
       }
     }
@@ -460,16 +501,34 @@ export class ConnectivityTool extends MapTool {
 
     const targetId = ids.flowpath(best.number);
     let valid = true;
+    let pending = false;
+    let snapTo = best.point;
     let message = `Drop to make ${sourceId} drain into ${targetId}.`;
     if (targetId === current.id) {
       valid = false;
       message = `${sourceId} already drains into ${targetId}.`;
-    } else if (flowpaths.isUpstreamOf?.(best.feature, source.features[0])) {
-      valid = false;
-      message = `${targetId} is upstream of ${sourceId} (in the original network); connecting them would make a loop.`;
+    } else {
+      const loop = this.editor.drainsIntoNow(targetId, sourceId);
+      if (loop) {
+        valid = false;
+        snapTo = null;
+        message = loopMessage(sourceId, targetId);
+      } else if (loop === undefined) {
+        pending = true;
+        message += " (Checking for loops…)";
+      } else if (loop === null) {
+        message += " (Couldn't reach the server to check for loops; saving will.)";
+      }
     }
-    return { id: targetId, point: best.point, valid, message };
+    return { id: targetId, point: snapTo, valid, message, pending };
   }
+}
+
+function loopMessage(sourceId, targetId) {
+  return (
+    `${targetId} drains into ${sourceId}, so connecting them would make a loop. ` +
+    `Reconnect a flowpath between them first.`
+  );
 }
 
 function point(coordinates, properties) {
@@ -478,23 +537,4 @@ function point(coordinates, properties) {
 
 function line(a, b, properties) {
   return { type: "Feature", geometry: { type: "LineString", coordinates: [a, b] }, properties };
-}
-
-// A chevron pointing along +x (the direction of travel for line-placed
-// symbols), as an SDF-able alpha mask so icon-color can tint it.
-function arrowImage(size) {
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = size;
-  const ctx = canvas.getContext("2d");
-  ctx.strokeStyle = "#000";
-  ctx.lineWidth = size * 0.16;
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
-  ctx.beginPath();
-  ctx.moveTo(size * 0.32, size * 0.18);
-  ctx.lineTo(size * 0.68, size * 0.5);
-  ctx.lineTo(size * 0.32, size * 0.82);
-  ctx.stroke();
-  const { data } = ctx.getImageData(0, 0, size, size);
-  return { width: size, height: size, data };
 }

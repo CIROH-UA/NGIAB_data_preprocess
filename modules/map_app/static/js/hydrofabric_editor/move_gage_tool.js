@@ -14,6 +14,15 @@ const COLORS = {
   invalid: "#e5484d",
 };
 
+// Gage dot radius (px) by zoom: small when zoomed out, where gages crowd
+// together, and big enough to grab easily at editing zooms.
+const radius = (extra = 0) => [
+  "interpolate", ["linear"], ["zoom"],
+  5, 2.5 + extra / 3,
+  9, 6 + extra,
+  13, 9 + extra,
+];
+
 const OVERLAY = "hfe-gage-overlay";
 const DRAG = "hfe-gage-drag";
 const L = {
@@ -31,7 +40,16 @@ export class MoveGageTool extends MapTool {
   help =
     "Blue dots are gages where the hydrofabric puts them; orange rings are where USGS " +
     "reports them, joined by a dashed line. Drag a blue dot onto another flowpath to " +
-    "move the gage there. Pink dots are gages you've moved.";
+    "move the gage there; it snaps to that flowpath's downstream end. Pink dots are gages you've moved.";
+
+  legend = [
+    { swatch: "dot", color: COLORS.hydrofabric, label: "Gage (hydrofabric)" },
+    { swatch: "dot", color: COLORS.moved, label: "Moved gage" },
+    { swatch: "ring", color: COLORS.usgs, label: "USGS-reported location" },
+    { swatch: "dashed", color: COLORS.link, label: "Gage to its USGS location" },
+    { swatch: "line", color: COLORS.valid, label: "Drop target" },
+    { swatch: "line", color: COLORS.invalid, label: "Can't drop here" },
+  ];
 
   // site -> { flowpath: "wb-N", location: [lon, lat], moved } for the gages
   // in the loaded tiles plus any moved ones; rebuilt by refresh().
@@ -66,10 +84,10 @@ export class MoveGageTool extends MapTool {
       source: OVERLAY,
       filter: ["==", ["get", "kind"], "usgs"],
       paint: {
-        "circle-radius": 5,
+        "circle-radius": radius(-2),
         "circle-color": "rgba(0,0,0,0)",
         "circle-stroke-color": COLORS.usgs,
-        "circle-stroke-width": 2,
+        "circle-stroke-width": ["interpolate", ["linear"], ["zoom"], 5, 1, 9, 2],
       },
     });
     this.addLayer({
@@ -79,10 +97,10 @@ export class MoveGageTool extends MapTool {
       "source-layer": gages.sourceLayer,
       filter: MATCH_NONE, // set by refresh() to hide moved gages
       paint: {
-        "circle-radius": 6,
+        "circle-radius": radius(),
         "circle-color": COLORS.hydrofabric,
         "circle-stroke-color": "#ffffff",
-        "circle-stroke-width": 1.5,
+        "circle-stroke-width": ["interpolate", ["linear"], ["zoom"], 5, 1, 9, 2],
       },
     });
     this.addLayer({
@@ -91,10 +109,10 @@ export class MoveGageTool extends MapTool {
       source: OVERLAY,
       filter: ["==", ["get", "kind"], "moved"],
       paint: {
-        "circle-radius": 6,
+        "circle-radius": radius(),
         "circle-color": COLORS.moved,
         "circle-stroke-color": "#ffffff",
-        "circle-stroke-width": 1.5,
+        "circle-stroke-width": ["interpolate", ["linear"], ["zoom"], 5, 1, 9, 2],
       },
     });
     this.addLayer({
@@ -102,11 +120,11 @@ export class MoveGageTool extends MapTool {
       type: "circle",
       source: DRAG,
       paint: {
-        "circle-radius": 7,
+        "circle-radius": radius(1),
         "circle-color": ["case", ["get", "valid"], COLORS.valid, COLORS.invalid],
         "circle-opacity": 0.85,
         "circle-stroke-color": "#ffffff",
-        "circle-stroke-width": 2,
+        "circle-stroke-width": ["interpolate", ["linear"], ["zoom"], 5, 1, 9, 2],
       },
     });
 
@@ -178,7 +196,7 @@ export class MoveGageTool extends MapTool {
 
   #onHover(e) {
     if (this.dragging) return;
-    this.map.getCanvas().style.cursor = "grab";
+    this.map.getCanvas().style.cursor = "pointer";
     const site = this.#siteOf(e.features[0]);
     const gage = this.gages.get(site);
     this.editor.setStatus(
@@ -188,6 +206,7 @@ export class MoveGageTool extends MapTool {
   }
 
   #onPress(e) {
+    if (!MapTool.isDragPress(e)) return;
     if (this.map.getZoom() < this.config.minZoom) {
       this.editor.setStatus("Zoom in further to move gages.", "warn");
       return;
@@ -238,7 +257,8 @@ export class MoveGageTool extends MapTool {
   }
 
   // The flowpath a gage dropped at screen point p would land on, snapped to
-  // the nearest point on it, and whether the move is allowed.
+  // its last (most downstream) point, where a gage measures everything the
+  // flowpath carries, and whether the move is allowed.
   #dropTarget(p, site, from) {
     const hit = this.editor.nearestFlowpath(p, this.config.hitRadius);
     if (!hit) return null;
@@ -253,7 +273,8 @@ export class MoveGageTool extends MapTool {
       valid = false;
       message = `${flowpath} already has gage ${occupant}; move that one first.`;
     }
-    return { number: hit.number, flowpath, lngLat: hit.lngLat, valid, message };
+    const lngLat = this.editor.flowpathEnds(hit.number)?.end ?? hit.lngLat;
+    return { number: hit.number, flowpath, lngLat, valid, message };
   }
 }
 
