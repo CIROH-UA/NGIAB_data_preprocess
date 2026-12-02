@@ -540,6 +540,83 @@ function initMapLegend() {
   });
 }
 
+// The sidebar can be dragged wider/narrower by #sidebar-resizer and hidden
+// with the burger button. Both are remembered across reloads.
+const SIDEBAR_WIDTH_KEY = "ngiab-sidebar-width";
+const SIDEBAR_HIDDEN_KEY = "ngiab-sidebar-hidden";
+const SIDEBAR_MIN_WIDTH = 280;
+// Always leave at least this much of the window for the map.
+const SIDEBAR_MIN_MAP_WIDTH = 240;
+
+function initSidebar() {
+  const layout = document.getElementById("app-layout");
+  const sidebar = document.getElementById("sidebar");
+  const resizer = document.getElementById("sidebar-resizer");
+  const toggle = document.getElementById("sidebar-toggle");
+
+  const clampWidth = (width) =>
+    Math.round(
+      Math.max(SIDEBAR_MIN_WIDTH, Math.min(width, window.innerWidth - SIDEBAR_MIN_MAP_WIDTH))
+    );
+
+  const setWidth = (width) => {
+    layout.style.setProperty("--sidebar-width", `${clampWidth(width)}px`);
+    map?.resize();
+  };
+
+  const saved = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY));
+  if (saved) setWidth(saved);
+
+  const setHidden = (hidden) => {
+    layout.classList.toggle("sidebar-hidden", hidden);
+    toggle.setAttribute("aria-expanded", String(!hidden));
+    toggle.title = hidden ? "Show sidebar" : "Hide sidebar";
+    localStorage.setItem(SIDEBAR_HIDDEN_KEY, hidden ? "1" : "");
+    map?.resize();
+  };
+  setHidden(localStorage.getItem(SIDEBAR_HIDDEN_KEY) === "1");
+  toggle.addEventListener("click", () =>
+    setHidden(!layout.classList.contains("sidebar-hidden"))
+  );
+
+  resizer.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    resizer.setPointerCapture(e.pointerId);
+    layout.classList.add("resizing");
+    const left = sidebar.getBoundingClientRect().left;
+    const onMove = (ev) => setWidth(ev.clientX - left);
+    const onUp = () => {
+      resizer.removeEventListener("pointermove", onMove);
+      layout.classList.remove("resizing");
+      localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebar.offsetWidth));
+    };
+    resizer.addEventListener("pointermove", onMove);
+    resizer.addEventListener("pointerup", onUp, { once: true });
+    resizer.addEventListener("pointercancel", onUp, { once: true });
+  });
+
+  // Keyboard resizing for the focused handle.
+  resizer.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    const step = e.shiftKey ? 64 : 16;
+    setWidth(sidebar.offsetWidth + (e.key === "ArrowRight" ? step : -step));
+    localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebar.offsetWidth));
+  });
+
+  resizer.addEventListener("dblclick", () => {
+    layout.style.removeProperty("--sidebar-width");
+    localStorage.removeItem(SIDEBAR_WIDTH_KEY);
+    map?.resize();
+  });
+
+  // Keep a saved width from crowding out the map when the window shrinks.
+  window.addEventListener("resize", () => {
+    if (layout.style.getPropertyValue("--sidebar-width")) setWidth(sidebar.offsetWidth);
+  });
+}
+
 function initWorkflowForm() {
   const on = (id, event, handler) =>
     document.getElementById(id).addEventListener(event, handler);
@@ -571,6 +648,7 @@ function initWorkflowForm() {
 
 document.addEventListener("DOMContentLoaded", () => {
   initMap();
+  initSidebar();
   initWorkflowForm();
   initModelPanel();
   initLayerToggles();

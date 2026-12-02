@@ -306,8 +306,20 @@
             </fieldset>
         </aside>
 
+        <!-- Drag to resize the sidebar; double-click to reset its width -->
+        <div id="sidebar-resizer" role="separator" aria-orientation="vertical"
+             aria-controls="sidebar" aria-label="Resize sidebar" tabindex="0"
+             title="Drag to resize, double-click to reset"></div>
+
         <div id="map-area">
             <div id="map"></div>
+
+            <button type="button" id="sidebar-toggle" aria-controls="sidebar"
+                    aria-expanded="true" title="Hide sidebar">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M3 6h18v2H3V6zm0 5h18v2H3v-2zm0 5h18v2H3v-2z"/>
+                </svg>
+            </button>
 
             <!-- Map settings legend -->
             <div id="map-legend">
