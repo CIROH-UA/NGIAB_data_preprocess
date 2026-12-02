@@ -239,3 +239,39 @@ class TestValidateInputNonInteractive:
         # Should not raise: warnings are present, but the non-interactive
         # fallback treats the response as "y" (proceed), not "n".
         cli_main.validate_input(_args(models=["sloth", "cfe"], routing=True))
+
+
+# ---------------------------------------------------------------------------
+# validate_input: gage prefix autodetection
+# ---------------------------------------------------------------------------
+class TestGagePrefixDetection:
+    """gage-, USGS- and -g inputs all resolve to the same gage-<site> folder."""
+
+    @pytest.fixture(autouse=True)
+    def _stub_lookups(self, monkeypatch):
+        monkeypatch.setattr(cli_main, "validate_hydrofabric", lambda: None)
+        monkeypatch.setattr(cli_main, "validate_output_dir", lambda: None)
+        monkeypatch.setattr(cli_main, "get_cat_from_gage_id", lambda gage: f"cat-for-{gage}")
+
+    @pytest.mark.parametrize(
+        "feature, gage_flag",
+        [
+            ("gage-01646500", False),
+            ("USGS-01646500", False),
+            ("usgs_01646500", False),
+            ("01646500", True),
+            ("usgs-01646500", True),
+        ],
+    )
+    def test_gage_inputs_normalize(self, feature, gage_flag):
+        args = _args(vpu=None, output_name=None, input_feature=feature, gage=gage_flag)
+        feature_name, output_folder = cli_main.validate_input(args)
+        assert args.gage
+        assert args.input_feature == "gage-01646500"
+        assert output_folder == "gage-01646500"
+        assert feature_name == "cat-for-gage-01646500"
+
+    def test_catchment_input_unchanged(self):
+        args = _args(vpu=None, output_name=None, input_feature="cat-5173")
+        assert cli_main.validate_input(args) == ("cat-5173", "cat-5173")
+        assert not args.gage

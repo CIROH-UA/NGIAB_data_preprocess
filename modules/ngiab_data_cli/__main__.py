@@ -32,6 +32,19 @@ with rich.status.Status("loading") as status:
     from ngiab_data_cli.custom_logging import set_logging_to_critical_only, setup_logging
 
 
+# Input prefixes that mark a gage, e.g. gage-01646500 or USGS-01646500 (the USGS
+# monitoring location id format).
+GAGE_PREFIXES = ("gage", "gages", "usgs")
+
+
+def normalize_gage_id(input_feature: str) -> str:
+    """gage-<site number> for a gage given as 01646500, gage-01646500 or USGS-01646500."""
+    site = input_feature.split("-")[-1]
+    if not site.isdigit():
+        raise ValueError(f"{input_feature} isn't a gage ID, expected e.g. gage-01646500")
+    return "gage-" + site
+
+
 def validate_input(args: argparse.Namespace) -> Tuple[str, str]:
     """Validate input arguments."""
 
@@ -69,18 +82,21 @@ def validate_input(args: argparse.Namespace) -> Tuple[str, str]:
     if args.input_feature:
         input_feature = args.input_feature.replace("_", "-")
 
-        if args.gage and not input_feature.startswith("gage-"):
-            input_feature = "gage-" + input_feature
-
         # look at the prefix for autodetection, if -g or -l is used then there is no prefix
         if len(input_feature.split("-")) > 1:
             prefix = input_feature.split("-")[0]
-            if prefix.lower() == "gage":
+            if prefix.lower() in GAGE_PREFIXES:
                 args.gage = True
             elif prefix.lower() == "wb":
                 logging.warning("Waterbody IDs are no longer supported!")
                 logging.warning("Automatically converting %s to catid", input_feature)
                 time.sleep(2)
+
+        # gages are always gage-<site number>, whether given as gage-, usgs- or -g <number>,
+        # so they all land in the same output folder
+        if args.gage and not args.latlon:
+            input_feature = normalize_gage_id(input_feature)
+            args.input_feature = input_feature
 
         # always add or replace the prefix with cat if it is not a lat lon or gage
         if not args.latlon and not args.gage:
