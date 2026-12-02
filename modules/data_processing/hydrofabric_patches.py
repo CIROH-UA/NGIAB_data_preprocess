@@ -20,6 +20,7 @@ import logging
 import os
 import sqlite3
 import tempfile
+from datetime import datetime
 from pathlib import Path
 
 import igraph as ig
@@ -231,3 +232,78 @@ def check_gage_moves(hydrofabric: Path, patches: list[dict]) -> None:
             on[gage] = to
     finally:
         con.close()
+
+
+# ---- Hydrofabric updates ------------------------------------------------------
+
+
+def _edit_snapshot(gpkg: Path, patches: list[dict]) -> dict[str, object]:
+    """What the hydrofabric says about everything the patches refer to: each
+    flowpath's (toid, gage), or None if it's missing, and the flowpaths each
+    gage is on."""
+    flowpaths, gages = set(), set()
+    for patch in patches:
+        if patch.get("op") == "move_gage":
+            gages.add(patch["gage"])
+            flowpaths.update({patch.get("from"), patch["to"]})
+        elif patch.get("op") == "set_downstream":
+            flowpaths.update({patch["id"], patch.get("from"), patch.get("to")})
+    flowpaths.discard(None)
+
+    snapshot: dict[str, object] = {}
+    con = sqlite3.connect(f"file:{gpkg}?mode=ro", uri=True)
+    try:
+        for flowpath in sorted(flowpaths):
+            row = con.execute("SELECT toid FROM flowpaths WHERE id = ?", (flowpath,)).fetchone()
+            gage = con.execute(
+                'SELECT gage FROM "flowpath-attributes" WHERE id = ?', (flowpath,)
+            ).fetchone()
+            snapshot[flowpath] = row and (row[0], gage[0] if gage else None)
+        for gage in sorted(gages):
+            rows = con.execute(
+                'SELECT id FROM "flowpath-attributes" WHERE gage = ? ORDER BY id', (gage,)
+            ).fetchall()
+            snapshot[f"gage {gage}"] = [r[0] for r in rows]
+    finally:
+        con.close()
+    return snapshot
+
+
+def changed_edit_ids(old_gpkg: Path, new_gpkg: Path, patches: list[dict]) -> list[str]:
+    """How a new version of the hydrofabric differs from the old one on the
+    flowpaths and gages the patches refer to, one line per difference. Empty
+    if the patches mean the same thing on both (or there are none). If the old
+    one can't be read (e.g. it's corrupt), says so, as nothing can be checked."""
+    if not patches:
+        return []
+    try:
+        old = _edit_snapshot(old_gpkg, patches)
+    except sqlite3.Error as exc:
+        return [f"the current hydrofabric can't be read to compare against ({exc})"]
+    new = _edit_snapshot(new_gpkg, patches)
+
+    def describe(key, value):
+        if value is None:
+            return "missing"
+        if key.startswith("gage "):
+            return "on " + (", ".join(value) or "no flowpath")
+        toid, gage = value
+        return f"toid {toid}" + (f", gage {gage}" if gage else "")
+
+    return [
+        f"{key}: {describe(key, old[key])} -> {describe(key, new[key])}"
+        for key in old
+        if old[key] != new[key]
+    ]
+
+
+def archive_patch_log(when: datetime | None = None) -> Path | None:
+    """Move the saved patches aside to a dated file (so they no longer apply
+    but can be recovered), returning its path, or None if there were none."""
+    log = FilePaths.hydrofabric_patches
+    if not load_patch_log(log):
+        return None
+    stamp = (when or datetime.now()).strftime("%Y-%m-%dT%H%M%S")
+    archive = log.with_name(f"{log.stem}.{stamp}{log.suffix}")
+    log.replace(archive)
+    return archive

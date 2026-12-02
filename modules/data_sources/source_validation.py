@@ -1,6 +1,7 @@
 import gzip
 import json
 import os
+import shutil
 import sqlite3
 import sys
 import tarfile
@@ -15,6 +16,11 @@ from boto3.s3.transfer import TransferConfig
 from botocore.exceptions import ClientError
 from data_processing.file_paths import FilePaths
 from data_processing.gpkg_utils import verify_indices
+from data_processing.hydrofabric_patches import (
+    archive_patch_log,
+    changed_edit_ids,
+    load_patch_log,
+)
 from rich.console import Console
 from rich.progress import (
     BarColumn,
@@ -138,20 +144,74 @@ def _get_headers(url: str = HYDROFABRIC_URL):
     return response.status_code, response.headers
 
 
-def _download_and_update_hf():
-    if FilePaths.conus_hydrofabric.is_file():
+def _confirm_edits_survive_update(new_gpkg) -> bool:
+    """Whether to install a new version of the hydrofabric, given the edits
+    saved for the current one (hydrofabric_patches). If the new version
+    changes the flowpaths or gages they refer to, they'd no longer mean the
+    same thing: ask, and if the update goes ahead, set them aside in a dated
+    file so they can be recovered."""
+    patches = load_patch_log()
+    if not patches:
+        return True
+    changes = changed_edit_ids(FilePaths.conus_hydrofabric, new_gpkg, patches)
+    if not changes:
         console.print(
-            f"Hydrofabric already exists at {FilePaths.conus_hydrofabric}, removing it to "
-            + "download the latest version.",
-            style="bold yellow",
+            f"Your {len(patches)} hydrofabric edit(s) still apply to the new version.",
+            style="bold green",
         )
-        FilePaths.conus_hydrofabric.unlink()
+        return True
 
+    console.print(
+        f"The new hydrofabric changes features your {len(patches)} saved edit(s) refer to:",
+        style="bold yellow",
+    )
+    for line in changes[:20]:
+        console.print(f"  {line}", style="yellow")
+    if len(changes) > 20:
+        console.print(f"  ...and {len(changes) - 20} more", style="yellow")
+    console.print(
+        "Updating will discard your edits (a dated copy is kept so they can be recovered).",
+        style="bold yellow",
+    )
+    response = Prompt.ask("Update the hydrofabric anyway?", default="n", choices=["y", "n"])
+    if response != "y":
+        return False
+    archive = archive_patch_log()
+    console.print(f"Your edits were moved to {archive} and no longer apply.", style="bold yellow")
+    return True
+
+
+def _download_and_update_hf() -> bool:
+    """Download the latest hydrofabric and install it, unless the user keeps
+    the current one to keep their edits. Returns whether it was installed."""
+    tarball = FilePaths.conus_hydrofabric.with_suffix(".tar.gz")
     download_from_s3(
-        FilePaths.conus_hydrofabric.with_suffix(".tar.gz"),
+        tarball,
         bucket="communityhydrofabric",
         key="hydrofabrics/community/conus_nextgen.tar.gz",
     )
+
+    # Unpack beside the current copy, so it can be compared and kept.
+    staging = FilePaths.hydrofabric_dir / "update"
+    shutil.rmtree(staging, ignore_errors=True)
+    try:
+        _decompress_gzip_tar(tarball, staging)
+        new_gpkg = staging / FilePaths.conus_hydrofabric.name
+        if not _confirm_edits_survive_update(new_gpkg):
+            console.print(
+                "Keeping the current hydrofabric. To stop being asked to update, create an "
+                + f"empty file called {FilePaths.no_update_hf.resolve()}",
+                style="bold yellow",
+            )
+            return False
+        if FilePaths.conus_hydrofabric.is_file():
+            console.print(
+                f"Replacing {FilePaths.conus_hydrofabric} with the latest version.",
+                style="bold yellow",
+            )
+        new_gpkg.replace(FilePaths.conus_hydrofabric)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
 
     if FilePaths.hydrofabric_graph.is_file():
         console.print(
@@ -173,11 +233,7 @@ def _download_and_update_hf():
         # write headers to a file
         with open(FilePaths.hydrofabric_download_log, "w", encoding="utf-8") as f:
             json.dump(dict(headers), f)
-
-    _decompress_gzip_tar(
-        FilePaths.conus_hydrofabric.with_suffix(".tar.gz"),
-        FilePaths.conus_hydrofabric.parent,
-    )
+    return True
 
 
 def validate_hydrofabric():
@@ -264,7 +320,9 @@ def validate_hydrofabric():
                     f"Hydrofabric {FilePaths.conus_hydrofabric} is corrupted. Redownloading...",
                     style="red",
                 )
-                _download_and_update_hf()
+                if not _download_and_update_hf():
+                    console.print("Can't continue with a corrupt hydrofabric.", style="bold red")
+                    sys.exit(1)
 
 
 def validate_output_dir():

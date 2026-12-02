@@ -1,14 +1,19 @@
 """Hydrofabric edits from the map app's editor: applied to the network graph
 that subsetting uses and to subset geopackages, never to the source."""
 
+import shutil
 import sqlite3
+from datetime import datetime
 
 import pytest
+from data_processing.file_paths import FilePaths
 from data_processing.gpkg_utils import get_cat_from_gage_id
 from data_processing.graph_utils import get_upstream_ids
 from data_processing.hydrofabric_patches import (
     PatchError,
     apply_patches_to_subset,
+    archive_patch_log,
+    changed_edit_ids,
     check_gage_moves,
     load_patch_log,
     patches_for,
@@ -45,6 +50,11 @@ def hydrofabric(tmp_path):
     with con:
         con.execute("CREATE TABLE network (id TEXT, toid TEXT, divide_id TEXT)")
         con.executemany("INSERT INTO network VALUES (?, ?, ?)", NETWORK)
+        con.execute("CREATE TABLE flowpaths (id TEXT, toid TEXT)")
+        con.executemany(
+            "INSERT INTO flowpaths VALUES (?, ?)",
+            [row[:2] for row in NETWORK if row[0].startswith("wb-")],
+        )
         con.execute('CREATE TABLE "flowpath-attributes" (id TEXT, gage TEXT)')
         con.executemany(
             'INSERT INTO "flowpath-attributes" VALUES (?, ?)',
@@ -194,3 +204,109 @@ def test_patch_log_round_trips(tmp_path):
 
 def test_saved_patches_only_apply_to_the_conus_hydrofabric(hydrofabric):
     assert patches_for(hydrofabric[0]) == []
+
+
+# ---- Hydrofabric updates ----------------------------------------------------------
+
+EDITS = [move("10154200", "wb-2", "wb-1"), downstream("wb-4", "wb-7")]
+
+
+@pytest.fixture
+def new_version(hydrofabric, tmp_path):
+    """A copy of the hydrofabric standing in for a newly downloaded version,
+    and a function to run SQL against it."""
+    path = tmp_path / "new.gpkg"
+    shutil.copy(hydrofabric[0], path)
+
+    def execute(sql, *args):
+        con = sqlite3.connect(path)
+        with con:
+            con.execute(sql, args)
+        con.close()
+
+    return path, execute
+
+
+def test_unchanged_version_keeps_edits(hydrofabric, new_version):
+    assert changed_edit_ids(hydrofabric[0], new_version[0], EDITS) == []
+
+
+def test_no_edits_means_nothing_to_check(hydrofabric, new_version):
+    new_version[1]("DELETE FROM flowpaths")
+    assert changed_edit_ids(hydrofabric[0], new_version[0], []) == []
+
+
+def test_changes_elsewhere_dont_matter(hydrofabric, new_version):
+    new_version[1]("UPDATE flowpaths SET toid = 'nex-0' WHERE id = 'wb-3'")
+    assert changed_edit_ids(hydrofabric[0], new_version[0], EDITS) == []
+
+
+def test_changed_toid_of_an_edited_flowpath_is_reported(hydrofabric, new_version):
+    new_version[1]("UPDATE flowpaths SET toid = 'nex-8' WHERE id = 'wb-4'")
+    assert changed_edit_ids(hydrofabric[0], new_version[0], EDITS) == [
+        "wb-4: toid nex-5 -> toid nex-8"
+    ]
+
+
+def test_renumbered_flowpath_is_reported(hydrofabric, new_version):
+    new_version[1]("UPDATE flowpaths SET id = 'wb-70' WHERE id = 'wb-7'")
+    assert changed_edit_ids(hydrofabric[0], new_version[0], EDITS) == [
+        "wb-7: toid nex-8 -> missing"
+    ]
+
+
+def test_moved_gage_is_reported(hydrofabric, new_version):
+    new_version[1]("""UPDATE "flowpath-attributes" SET gage = NULL WHERE id = 'wb-1'""")
+    assert changed_edit_ids(hydrofabric[0], new_version[0], EDITS) == [
+        "wb-1: toid nex-3, gage 10154200 -> toid nex-3",
+        "gage 10154200: on wb-1 -> on no flowpath",
+    ]
+
+
+def test_unreadable_current_version_is_reported(tmp_path, new_version):
+    (tmp_path / "corrupt.gpkg").write_bytes(b"not a database" * 100)
+    [change] = changed_edit_ids(tmp_path / "corrupt.gpkg", new_version[0], EDITS)
+    assert "can't be read" in change
+
+
+@pytest.fixture
+def saved_edits(hydrofabric, tmp_path, monkeypatch):
+    """EDITS saved for the hydrofabric (which stands in for CONUS)."""
+    monkeypatch.setattr(FilePaths, "conus_hydrofabric", hydrofabric[0])
+    monkeypatch.setattr(FilePaths, "hydrofabric_patches", tmp_path / "patches.json")
+    write_patch_log(EDITS)
+    return FilePaths.hydrofabric_patches
+
+
+def test_archive_moves_edits_to_a_dated_file(saved_edits):
+    archive = archive_patch_log(datetime(2026, 12, 2, 15, 30))
+    assert archive.name == "patches.2026-12-02T153000.json"
+    assert not saved_edits.exists()
+    assert load_patch_log(archive) == EDITS
+    assert archive_patch_log() is None  # nothing left to archive
+
+
+@pytest.mark.parametrize("answer", ["y", "n"])
+def test_update_that_changes_edited_ids_asks_first(saved_edits, new_version, monkeypatch, answer):
+    from data_sources import source_validation
+
+    asked = []
+    monkeypatch.setattr(source_validation.Prompt, "ask", lambda *a, **k: asked.append(a) or answer)
+    new_version[1]("UPDATE flowpaths SET id = 'wb-70' WHERE id = 'wb-7'")
+
+    assert source_validation._confirm_edits_survive_update(new_version[0]) is (answer == "y")
+    assert asked
+    archives = list(saved_edits.parent.glob("patches.*.json"))
+    if answer == "y":
+        assert not saved_edits.exists() and len(archives) == 1
+        assert load_patch_log(archives[0]) == EDITS
+    else:
+        assert load_patch_log(saved_edits) == EDITS and not archives
+
+
+def test_update_that_keeps_edited_ids_doesnt_ask(saved_edits, new_version, monkeypatch):
+    from data_sources import source_validation
+
+    monkeypatch.setattr(source_validation.Prompt, "ask", lambda *a, **k: pytest.fail("asked"))
+    assert source_validation._confirm_edits_survive_update(new_version[0])
+    assert load_patch_log(saved_edits) == EDITS
