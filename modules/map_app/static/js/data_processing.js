@@ -1,8 +1,3 @@
-// Use the shared workflow identifier field for manual basin-based steps.
-function getSelectedIdentifier() {
-    return document.getElementById("workflow-input").value.trim();
-}
-
 // The shared run output directory. When set, the forcings/configure/run steps
 // act on this folder instead of deriving one from the selected basin id.
 function getOutputDir() {
@@ -18,19 +13,16 @@ function gpkgForOutputDir(dir) {
 }
 
 // Validation shared by the step buttons; each returns null after alerting.
-// The domain is a catchment (cat-…) or, with the Gage box ticked, a gage id.
+// The domain is a catchment (cat-…) or a gage (gage-… or USGS-…).
 function requireDomain(action) {
-    const inputFeature = getSelectedIdentifier();
-    const isGage = document.getElementById("gage-checkbox").checked;
-    if (isGage ? !/\d/.test(inputFeature) : !inputFeature.startsWith("cat-")) {
+    const domain = getDomain();
+    if (!domain) {
         alert(
-            isGage
-                ? `Please select or enter a gage ID, like 01646500, before ${action}.`
-                : `Please select or enter a basin ID, like cat-2739307, or a gage, before ${action}.`
+            `Please select or enter a catchment like cat-2739307 or a gage like gage-01646500 before ${action}.`
         );
         return null;
     }
-    return { input_feature: inputFeature, input_type: isGage ? "gage" : "basin" };
+    return { input_feature: domain.id };
 }
 
 function requireTimes() {
@@ -276,27 +268,17 @@ async function runNgiab() {
     // the run happens in that folder. The domain comes from its name when it
     // follows the cat-<id>/gage-<id> convention, otherwise from the selected
     // id (e.g. for vpu-01 or a custom --output_name folder).
-    let inputFeature, inputType;
+    let inputFeature;
     const outputDir = getOutputDir();
     const name = outputDir.replace(/\/+$/, "").split("/").pop();
-    if (/^gage-\d+$/.test(name)) {
-        inputType = "gage";
-        inputFeature = name.slice("gage-".length);
-    } else if (/^cat-\d+$/.test(name)) {
-        inputType = "basin";
+    if (/^(gage|cat)-\d+$/.test(name)) {
         inputFeature = name;
-    } else if (outputDir) {
-        const domain = requireDomain(`running ${name}, whose folder name isn't cat-<id> or gage-<id>`);
+    } else {
+        const domain = requireDomain(
+            outputDir ? `running ${name}, whose folder name isn't cat-<id> or gage-<id>` : "running"
+        );
         if (!domain) return;
         inputFeature = domain.input_feature;
-        inputType = domain.input_type;
-    } else {
-        inputFeature = getSelectedIdentifier();
-        if (!inputFeature) {
-            alert("Please select or enter an ID first.");
-            return;
-        }
-        inputType = document.getElementById("gage-checkbox").checked ? "gage" : "basin";
     }
 
     setStepButtonsDisabled(true);
@@ -307,7 +289,6 @@ async function runNgiab() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
                 input_feature: inputFeature,
-                input_type: inputType,
                 output_dir: outputDir || undefined,
                 start_time: times.startTime,
                 end_time: times.endTime,
@@ -334,16 +315,12 @@ async function runNgiab() {
 
 // Collect workflow options from the UI and run the complete CLI workflow.
 async function runWorkflow() {
-    const inputType = document.getElementById("gage-checkbox").checked ? "gage" : "basin";
-    const inputFeature = getSelectedIdentifier();
+    const domain = requireDomain("running the workflow");
+    if (!domain) return;
+    const inputFeature = domain.input_feature;
 
     const runButton = document.getElementById("run-cli-button");
     const outputBox = document.getElementById("run-cli-output");
-
-    if (!inputFeature) {
-        alert(`Please enter a ${inputType} ID.`);
-        return;
-    }
 
     const times = requireTimes();
     if (!times) return;
@@ -392,7 +369,6 @@ async function runWorkflow() {
         },
         body: JSON.stringify({
             input_feature: inputFeature,
-            input_type: inputType,
             start_time: times.startTime,
             end_time: times.endTime,
             source: document.getElementById("datasource-toggle").checked ? "aorc" : "nwm",

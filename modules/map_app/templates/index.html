@@ -47,17 +47,15 @@
                     <svg viewBox="0 0 24 24"><path d="M12 2a7 7 0 0 0-7 7c0 5.25 7 13 7 13s7-7.75 7-13a7 7 0 0 0-7-7zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5z"/></svg>
                     Domain
                 </legend>
-                <div class="join w-full">
-                    <input
-                        type="text"
-                        id="workflow-input"
-                        class="input join-item w-full"
-                        placeholder="cat-2739307, gage no. or name">
-                    <label class="join-item gage-toggle" for="gage-checkbox">
-                        <input type="checkbox" id="gage-checkbox" class="checkbox checkbox-sm">
-                        Gage
-                    </label>
-                </div>
+                <input
+                    type="text"
+                    id="workflow-input"
+                    class="input w-full"
+                    placeholder="cat-2739307, gage-01646500 or gage name">
+                <p class="panel-hint">
+                    Gages are entered as <code>gage-01646500</code> or <code>USGS-01646500</code>,
+                    anything else is a catchment.
+                </p>
             </fieldset>
 
             <!-- Forcing period and data source -->

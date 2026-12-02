@@ -275,3 +275,21 @@ class TestGagePrefixDetection:
         args = _args(vpu=None, output_name=None, input_feature="cat-5173")
         assert cli_main.validate_input(args) == ("cat-5173", "cat-5173")
         assert not args.gage
+
+
+@pytest.mark.parametrize(
+    "feature, expected",
+    [
+        ("gage-01646500", "gage-01646500"),
+        ("USGS-01646500", "gage-01646500"),
+        ("usgs_01646500", "gage-01646500"),
+        ("gages-01646500", "gage-01646500"),
+        ("cat-5173", None),
+        ("01646500", None),
+        ("gage-abc", None),
+    ],
+)
+def test_gage_id_from_input(feature, expected):
+    from data_processing.gpkg_utils import gage_id_from_input
+
+    assert gage_id_from_input(feature) == expected

@@ -319,8 +319,8 @@ const DomainSearch = (() => {
   function init(input) {
     const wrapper = document.createElement("div");
     wrapper.className = "domain-search";
-    input.closest(".join").before(wrapper);
-    wrapper.append(input.closest(".join"));
+    input.before(wrapper);
+    wrapper.append(input);
 
     const list = document.createElement("div");
     list.className = "domain-search-list";
@@ -378,7 +378,7 @@ const DomainSearch = (() => {
       setStatus("");
       if (item.kind === "catchment") {
         const catId = `cat-${item.num}`;
-        setWorkflowInput("basin", catId);
+        setWorkflowInput(catId);
         try {
           if (!(await zoomToCatchment(catId))) setStatus(`${catId} isn't in the hydrofabric`, true);
         } catch (err) {
@@ -387,9 +387,9 @@ const DomainSearch = (() => {
         return;
       }
       const no = item.site?.no ?? item.no;
-      setWorkflowInput("gage", no);
+      setWorkflowInput(`gage-${no}`);
       const fallback = item.site ? [item.site.lon, item.site.lat] : undefined;
-      if (!(await zoomToGage(fallback))) {
+      if (!(await zoomToGage(no, fallback))) {
         setStatus(`Gage ${no} isn't in the hydrofabric, so it can't be subset`, true);
       }
     };

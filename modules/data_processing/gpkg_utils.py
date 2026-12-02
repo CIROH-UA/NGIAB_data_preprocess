@@ -435,6 +435,20 @@ def get_table_crs(gpkg: str, table: str) -> str:
     return crs
 
 
+# Input prefixes that mark a gage, e.g. gage-01646500 or USGS-01646500 (the USGS
+# monitoring location id format).
+GAGE_PREFIXES = ("gage", "gages", "usgs")
+
+
+def gage_id_from_input(feature: str) -> str | None:
+    """gage-<site number> if feature is a prefixed gage ID like gage-01646500 or
+    USGS-01646500, otherwise None."""
+    prefix, sep, site = feature.strip().replace("_", "-").rpartition("-")
+    if sep and prefix.lower() in GAGE_PREFIXES and site.isdigit():
+        return f"gage-{site}"
+    return None
+
+
 def get_cat_from_gage_id(gage_id: str, gpkg: Path = FilePaths.conus_hydrofabric) -> str:
     """
     Get the catchment id associated with a gage id.

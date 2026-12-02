@@ -17,22 +17,28 @@ let lastClickedDivide = null;
 // Workflow form
 // ---------------------------------------------------------------------------
 
-function isGageInput() {
-  return document.getElementById("gage-checkbox").checked;
+// Parse a Domain entry the way the CLI's -i does: a gage-/gages-/usgs- prefix
+// (any case, - or _) is a gage, otherwise it's a catchment (cat-N, wb-N or a
+// bare number). Returns { type: "gage", id: "gage-<site>", site } or
+// { type: "basin", id: "cat-<n>" }, or null if it's neither.
+function parseDomainInput(text) {
+  const value = text.trim();
+  const gage = /^(?:gages?|usgs)[-_](\d+)$/i.exec(value);
+  if (gage) return { type: "gage", id: `gage-${gage[1]}`, site: gage[1] };
+  const cat = /^(?:(?:cat|wb)[-_])?(\d+)$/i.exec(value);
+  if (cat) return { type: "basin", id: `cat-${cat[1]}` };
+  return null;
 }
 
-// Select the given input type (basin or gage) and fill in the id, as when a
-// feature is picked on the map.
-function setWorkflowInput(inputType, value) {
-  document.getElementById("gage-checkbox").checked = inputType === "gage";
+// The parsed Domain input (see parseDomainInput), or null.
+function getDomain() {
+  return parseDomainInput(document.getElementById("workflow-input").value);
+}
+
+// Fill in the Domain input (cat-<n> or gage-<site>), as when a feature is
+// picked on the map.
+function setWorkflowInput(value) {
   document.getElementById("workflow-input").value = value;
-  updateWorkflowInputPlaceholder();
-}
-
-function updateWorkflowInputPlaceholder() {
-  document.getElementById("workflow-input").placeholder = isGageInput()
-    ? "01646500 or gage name"
-    : "cat-2739307, gage no. or name";
   updateCliCommand();
 }
 
@@ -57,10 +63,12 @@ function updateCliCommand() {
 
   const startDate = document.getElementById("start-time").value.split("T")[0];
   const endDate = document.getElementById("end-time").value.split("T")[0];
-  let command = `-i ${workflowInput}`;
-  if (isGageInput()) command += " --gage";
-  // nexus is the CLI default, and --gage always subsets by catchment.
-  else if (getSubsetType() === "catchment") command += " --subset_type catchment";
+  const domain = getDomain();
+  let command = `-i ${domain?.id ?? workflowInput}`;
+  // nexus is the CLI default, and gages always subset by catchment.
+  if (domain?.type !== "gage" && getSubsetType() === "catchment") {
+    command += " --subset_type catchment";
+  }
   command += ` -sfr --start ${startDate} --end ${endDate}`;
   const models = getSelectedModels();
   if (models.length) command += ` --models ${models.join(" ")}`;
@@ -185,11 +193,10 @@ function placeGageMarker(gageId, coordinates) {
   map.flyTo({ center: coordinates, zoom: 10, essential: true });
 }
 
-// Zoom to the gage id in the workflow input and drop a marker on it, at its
+// Zoom to a gage (USGS site number) and drop a marker on it, at its
 // hydrofabric location. Resolves true if the hydrofabric has the gage; if it
 // doesn't and `fallback` ([lon, lat]) is given, the marker goes there instead.
-async function zoomToGage(fallback) {
-  const gageId = document.getElementById("workflow-input").value.trim();
+async function zoomToGage(gageId, fallback) {
   if (!gageId) return false;
 
   try {
@@ -323,7 +330,7 @@ function selectDivide(divide, lngLat) {
     },
   };
 
-  setWorkflowInput("basin", lastClickedDivide.catId);
+  setWorkflowInput(lastClickedDivide.catId);
   updateUpstreamHighlight();
 }
 
@@ -362,7 +369,7 @@ function gageSiteNumber(feature) {
 
 function onGageClick(e) {
   const gageId = gageSiteNumber(e.features[0]);
-  setWorkflowInput("gage", gageId);
+  setWorkflowInput(`gage-${gageId}`);
 
   const usgsUrl = `https://waterdata.usgs.gov/monitoring-location/${gageId}`;
   new maplibregl.Popup()
@@ -544,11 +551,11 @@ function initWorkflowForm() {
 
   on("start-time", "change", updateCliCommand);
   on("end-time", "change", updateCliCommand);
-  on("gage-checkbox", "change", updateWorkflowInputPlaceholder);
 
   on("workflow-input", "input", updateCliCommand);
   on("workflow-input", "change", () => {
-    if (isGageInput()) zoomToGage();
+    const domain = getDomain();
+    if (domain?.type === "gage") zoomToGage(domain.site);
   });
   initDomainSearch(document.getElementById("workflow-input"));
 
@@ -570,5 +577,5 @@ document.addEventListener("DOMContentLoaded", () => {
   initToggleSwitches();
   initMapLegend();
   updateCliPrefix();
-  updateWorkflowInputPlaceholder();
+  updateCliCommand();
 });

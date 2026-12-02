@@ -152,17 +152,6 @@ body {
 }
 
 /* Gage checkbox joined to the id input */
-.gage-toggle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 14px;
-  background: var(--color-base-100);
-  border: 1px solid var(--border-color);
-  font-size: 0.8rem;
-  cursor: pointer;
-}
-
 /* Run panel steps */
 #step-details summary {
   cursor: pointer;

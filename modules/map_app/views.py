@@ -25,7 +25,7 @@ from data_processing.dataset_utils import save_and_clip_dataset
 from data_processing.datasets import load_aorc_zarr, load_v3_retrospective_zarr
 from data_processing.file_paths import FilePaths
 from data_processing.forcings import create_forcings
-from data_processing.gpkg_utils import get_cat_from_gage_id
+from data_processing.gpkg_utils import gage_id_from_input, get_cat_from_gage_id
 from data_processing.subset import subset
 from flask import Blueprint, Response, jsonify, render_template, request
 from flask_sock import Sock
@@ -86,29 +86,33 @@ def validate_models_endpoint():
     return jsonify({"models": models, "warnings": warnings}), 200
 
 
+def domain_folder(data: dict) -> str:
+    """The run folder name for a request's input_feature, following the CLI's -i
+    prefix detection: gage-<id> for a gage (gage-01646500 or USGS-01646500),
+    otherwise the catchment id itself."""
+    feature = str(data.get("input_feature", "")).strip()
+    return gage_id_from_input(feature) or feature
+
+
 def resolve_domain(data: dict) -> tuple[str, str]:
     """The catchment to subset from and the run folder name for a request's
-    {input_feature, input_type}, following the CLI: a gage subsets from the
-    catchment it sits in, into a folder named gage-<id>."""
-    feature = str(data.get("input_feature", "")).strip()
-    if data.get("input_type") == "gage":
-        digits = "".join(ch for ch in feature if ch.isdigit())
-        if not digits:
-            raise ValueError(f"'{feature}' isn't a gage ID")
-        return get_cat_from_gage_id(digits), f"gage-{digits}"
-    if not feature.startswith("cat-"):
-        raise ValueError(f"'{feature}' isn't a catchment ID like cat-2739307")
-    return feature, feature
+    input_feature, following the CLI: a gage subsets from the catchment it sits
+    in, into a folder named gage-<id>."""
+    folder = domain_folder(data)
+    if folder.startswith("gage-"):
+        return get_cat_from_gage_id(folder), folder
+    if not folder.startswith("cat-"):
+        raise ValueError(
+            f"'{folder}' isn't a catchment ID like cat-2739307 or a gage like gage-01646500"
+        )
+    return folder, folder
 
 
 @main.route("/subset_check", methods=["POST"])
 def subset_check():
-    # body: {input_feature, input_type}; 409 with the path if a subset exists
+    # body: {input_feature}; 409 with the path if a subset exists
     data = json.loads(request.data.decode("utf-8"))
-    folder = data.get("input_feature", "")
-    if data.get("input_type") == "gage":
-        folder = "gage-" + "".join(ch for ch in folder if ch.isdigit())
-    run_paths = FilePaths(folder)
+    run_paths = FilePaths(domain_folder(data))
     if run_paths.geopackage_path.exists():
         return str(run_paths.geopackage_path), 409
     else:
@@ -117,7 +121,7 @@ def subset_check():
 
 @main.route("/subset", methods=["POST"])
 def subset_selection():
-    # body: {input_feature, input_type, subset_type}
+    # body: {input_feature, subset_type}
     data = json.loads(request.data.decode("utf-8"))
     try:
         cat_id, folder = resolve_domain(data)
@@ -128,7 +132,7 @@ def subset_selection():
     run_paths = FilePaths(folder)
     # Like the CLI, gages subset from their catchment without the downstream
     # nexus, so the gage sits at the outlet.
-    include_outlet = data.get("subset_type") == "nexus" and data.get("input_type") != "gage"
+    include_outlet = data.get("subset_type") == "nexus" and not folder.startswith("gage-")
     subset(
         [cat_id],
         output_gpkg_path=run_paths.geopackage_path,
@@ -285,10 +289,10 @@ def get_realization():
 @main.route("/gage_location", methods=["POST"])
 def gage_location():
     data = json.loads(request.data.decode("utf-8"))
-    gage_id = str(data.get("gage_id", "")).strip().zfill(8)
-
-    if not gage_id:
+    digits = "".join(ch for ch in str(data.get("gage_id", "")) if ch.isdigit())
+    if not digits:
         return jsonify({"error": "Missing gage ID"}), 400
+    gage_id = digits.zfill(8)
 
     hydrofabric_path = Path.home() / ".ngiab" / "hydrofabric" / "v2.2" / "conus_nextgen.gpkg"
 
@@ -372,12 +376,10 @@ def run_cli():
     # Build the CLI command from the complete workflow options selected in the map app UI.
     cmd = [sys.executable, "-m", "ngiab_data_cli"]
 
-    input_feature = data.get("input_feature")
+    # Gages are passed as gage-<id>, which the CLI detects from the prefix.
+    input_feature = domain_folder(data)
     if input_feature:
         cmd += ["-i", input_feature]
-
-    if data.get("input_type") == "gage":
-        cmd.append("--gage")
 
     # Honour the Subset type radio, as the Subset step button does.
     subset_type = data.get("subset_type")
@@ -450,13 +452,7 @@ def run_cli():
             }
         ), 500
 
-    output_name = (
-        f"gage-{input_feature}"
-        if data.get("input_type") == "gage" and not input_feature.startswith("gage-")
-        else input_feature
-    )
-
-    output_dir = Path(requested_dir) if requested_dir else FilePaths(output_name).output_dir
+    output_dir = Path(requested_dir) if requested_dir else FilePaths(input_feature).output_dir
 
     return jsonify(
         {

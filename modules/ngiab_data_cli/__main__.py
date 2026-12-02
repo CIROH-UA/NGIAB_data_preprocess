@@ -19,7 +19,11 @@ with rich.status.Status("loading") as status:
     from data_processing.datasets import load_aorc_zarr, load_v3_retrospective_zarr
     from data_processing.file_paths import FilePaths
     from data_processing.forcings import create_forcings
-    from data_processing.gpkg_utils import get_cat_from_gage_id, get_catid_from_point
+    from data_processing.gpkg_utils import (
+        GAGE_PREFIXES,
+        get_cat_from_gage_id,
+        get_catid_from_point,
+    )
     from data_processing.graph_utils import get_upstream_cats
     from data_processing.create_realization import (
         validate_models,
@@ -30,11 +34,6 @@ with rich.status.Status("loading") as status:
     from data_sources.source_validation import validate_hydrofabric, validate_output_dir
     from ngiab_data_cli.arguments import parse_arguments
     from ngiab_data_cli.custom_logging import set_logging_to_critical_only, setup_logging
-
-
-# Input prefixes that mark a gage, e.g. gage-01646500 or USGS-01646500 (the USGS
-# monitoring location id format).
-GAGE_PREFIXES = ("gage", "gages", "usgs")
 
 
 def normalize_gage_id(input_feature: str) -> str:
