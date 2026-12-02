@@ -2,10 +2,11 @@ import logging
 import sqlite3
 import struct
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import pyproj
 from data_processing.file_paths import FilePaths
+from data_processing.hydrofabric_patches import gage_flowpaths, patches_for
 from shapely.geometry import Point
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import transform
@@ -449,12 +450,17 @@ def gage_id_from_input(feature: str) -> str | None:
     return None
 
 
-def get_cat_from_gage_id(gage_id: str, gpkg: Path = FilePaths.conus_hydrofabric) -> str:
+def get_cat_from_gage_id(
+    gage_id: str, gpkg: Path = FilePaths.conus_hydrofabric, patches: Optional[List[dict]] = None
+) -> str:
     """
     Get the catchment id associated with a gage id.
 
     Args:
         gage_id (str): The gage ID.
+        gpkg (Path): The hydrofabric to look in.
+        patches (List[dict], optional): Hydrofabric edits that may have moved the gage; by
+            default the ones saved for the hydrofabric (see hydrofabric_patches).
 
     Returns:
         str: The catchment id of the watershed containing the gage ID.
@@ -470,6 +476,11 @@ def get_cat_from_gage_id(gage_id: str, gpkg: Path = FilePaths.conus_hydrofabric)
         old_gage_id = gage_id
         gage_id = f"{int(gage_id):08d}"
         logger.warning("Converted %s to %s", old_gage_id, gage_id)
+
+    moved_to = gage_flowpaths(patches_for(gpkg) if patches is None else patches).get(gage_id)
+    if moved_to:
+        logger.info("Gage %s was moved to %s by a hydrofabric edit", gage_id, moved_to)
+        return moved_to.replace("wb", "cat")
 
     logger.info("Getting catid for %s, in %s", gage_id, gpkg)
 

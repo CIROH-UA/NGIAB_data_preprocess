@@ -26,6 +26,8 @@ class FilePaths:
     sacsma_attributes = hf_bucket + resource_key + "sacsma_attributes_sorted.parquet"
     casam_attributes = hf_bucket + resource_key + "casam_attrs_sorted.parquet"
     hydrofabric_graph = hydrofabric_dir / "conus_igraph_network.gpickle"
+    # Edits subsets of conus_hydrofabric are made with (see hydrofabric_patches.py).
+    hydrofabric_patches = hydrofabric_dir / "conus_nextgen_patches.json"
     dev_file = Path(__file__).parent.parent.parent / ".dev"
     template_troute_config = data_sources / "ngen-routing-template.yaml"
     # Cat configs

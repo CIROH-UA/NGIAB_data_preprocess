@@ -2,7 +2,7 @@ import logging
 import os
 import sys
 from pathlib import Path
-from typing import List, Union
+from typing import List, Optional, Union
 
 from data_processing.file_paths import FilePaths
 from data_processing.gpkg_utils import (
@@ -13,6 +13,7 @@ from data_processing.gpkg_utils import (
     update_geopackage_metadata,
 )
 from data_processing.graph_utils import get_upstream_ids
+from data_processing.hydrofabric_patches import apply_patches_to_subset, patches_for
 from rich.console import Console
 from rich.prompt import Prompt
 
@@ -92,6 +93,7 @@ def subset_vpu(
             sys.exit()
 
     create_subset_gpkg(vpu_id, hydrofabric, output_gpkg_path=output_gpkg_path, is_vpu=True)
+    apply_patches_to_subset(output_gpkg_path, patches_for(hydrofabric))
     logger.info("Subset complete for VPU %s", vpu_id)
     return output_gpkg_path.parent
 
@@ -102,12 +104,26 @@ def subset(
     output_gpkg_path: Path = Path(),
     include_outlet: bool = True,
     override_gpkg: bool = True,
+    patches: Optional[List[dict]] = None,
 ):
+    """Subset the hydrofabric to everything upstream of the given catchments.
+
+    `patches` are hydrofabric edits to subset with (see hydrofabric_patches):
+    by default the ones saved for the hydrofabric. Their connectivity edits
+    decide which features are upstream; their gage edits are written into the
+    subset.
+    """
+    if patches is None:
+        patches = patches_for(hydrofabric)
+    if patches:
+        logger.info("Subsetting with %d hydrofabric edit(s)", len(patches))
     if hydrofabric != FilePaths.conus_hydrofabric:
         pickled_graph_path = hydrofabric.parent / "hydrofabric_graph.gpickle"
     else:
         pickled_graph_path = FilePaths.hydrofabric_graph
-    upstream_ids = list(get_upstream_ids(cat_ids, include_outlet, hydrofabric, pickled_graph_path))
+    upstream_ids = list(
+        get_upstream_ids(cat_ids, include_outlet, hydrofabric, pickled_graph_path, patches)
+    )
 
     if not output_gpkg_path:
         # if the name isn't provided, use the first upstream id
@@ -117,5 +133,6 @@ def subset(
         output_gpkg_path = paths.geopackage_path
 
     create_subset_gpkg(upstream_ids, hydrofabric, output_gpkg_path, override_gpkg=override_gpkg)
+    apply_patches_to_subset(output_gpkg_path, patches)
     logger.info("Subset complete for %s features (catchments + nexuses)", len(upstream_ids))
     logger.debug("Subset complete for %s catchments", upstream_ids)

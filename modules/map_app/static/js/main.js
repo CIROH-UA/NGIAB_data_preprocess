@@ -239,6 +239,9 @@ function queryFlowpath(flowpathId) {
 function onDivideClick(e) {
   // Selection is disabled while t-route results are painted on the flowpaths.
   if (resultsState.originalPaint) return;
+  // ... and while the hydrofabric editor is open (hydrofabric_editor_app.js),
+  // where presses on the map are edits.
+  if (window.hydrofabricEditing) return;
   if (!e.features?.length) return;
   selectDivide(e.features[0], e.lngLat);
 }
@@ -264,16 +267,33 @@ function selectDivide(divide, lngLat) {
   updateUpstreamHighlight();
 }
 
-// Highlight the last clicked divide and everything upstream of it, entirely
-// client-side: the tiles carry a preorder index where a feature's upstreams
-// are exactly those with upstream_id in (upstream_id, upstream_id + num_upstreams].
+// Saved hydrofabric connectivity edits (hydrofabric_editor_app.js) change
+// what's upstream, which the tiles' upstream index doesn't know about; while
+// there are any, upstreams come from the backend's patched network graph.
+let upstreamsFromGraph = false;
+
+function setUpstreamsFromGraph(useGraph) {
+  if (useGraph === upstreamsFromGraph) return;
+  upstreamsFromGraph = useGraph;
+  updateUpstreamHighlight();
+}
+
+// Highlight the last clicked divide and everything upstream of it.
 function updateUpstreamHighlight() {
   if (!lastClickedDivide) return;
+  if (upstreamsFromGraph) highlightUpstreamsFromGraph();
+  else highlightUpstreamsFromIndex();
+}
+
+// Entirely client-side: the tiles carry a preorder index where a feature's
+// upstreams are exactly those with upstream_id in
+// (upstream_id, upstream_id + num_upstreams].
+function highlightUpstreamsFromIndex() {
   const { upstreamId, numUpstreams, outlet, lngLat } = lastClickedDivide;
 
   // Nexus mode subsets from the divide's outlet flowpath, which also covers
   // sibling catchments draining to the same nexus.
-  const byNexus = document.getElementById("radio-nexus").checked;
+  const byNexus = getSubsetType() === "nexus";
   if (byNexus && !outlet) {
     console.warn("Outlet flowpath not in loaded tiles; falling back to catchment subset");
   }
@@ -288,6 +308,39 @@ function updateUpstreamHighlight() {
   ]);
 
   if (range.numUpstreams === 0) {
+    new maplibregl.Popup().setLngLat(lngLat).setHTML("No upstreams").addTo(map);
+  }
+}
+
+// Ask the backend which catchments the subset would contain, as the
+// numbers of their wb- ids (which match the divides' feature ids 1:1).
+// Requests are sequenced so a slow reply can't overwrite a newer selection.
+let upstreamRequestSeq = 0;
+async function highlightUpstreamsFromGraph() {
+  const seq = ++upstreamRequestSeq;
+  const { catId, lngLat } = lastClickedDivide;
+  const selected = Number(catId.replace(/^cat-/, ""));
+  map.setFilter("selected-divides", ["==", ["id"], selected]);
+
+  let ids;
+  try {
+    const response = await fetch("/upstream_ids", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cat_id: catId, include_outlet: getSubsetType() === "nexus" }),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error);
+    ids = data.ids;
+  } catch (error) {
+    console.error("Upstream lookup failed:", error);
+    return;
+  }
+  if (seq !== upstreamRequestSeq) return;
+
+  const upstreams = ids.filter((id) => id !== selected);
+  map.setFilter("upstream-divides", ["in", ["id"], ["literal", upstreams]]);
+  if (!upstreams.length) {
     new maplibregl.Popup().setLngLat(lngLat).setHTML("No upstreams").addTo(map);
   }
 }

@@ -27,6 +27,14 @@ from data_processing.datasets import load_aorc_zarr, load_v3_retrospective_zarr
 from data_processing.file_paths import FilePaths
 from data_processing.forcings import create_forcings
 from data_processing.gpkg_utils import gage_id_from_input, get_cat_from_gage_id
+from data_processing.graph_utils import get_network_graph, get_upstream_ids
+from data_processing.hydrofabric_patches import (
+    PatchError,
+    check_gage_moves,
+    load_patch_log,
+    validate_patches,
+    write_patch_log,
+)
 from data_processing.subset import subset
 from flask import Blueprint, Response, jsonify, render_template, request
 from flask_sock import Sock
@@ -400,6 +408,72 @@ def catchment_location():
     to_wgs84 = pyproj.Transformer.from_crs("EPSG:5070", "EPSG:4326", always_xy=True)
     bounds = to_wgs84.transform_bounds(*row)
     return jsonify({"cat_id": cat_id, "bounds": bounds}), 200
+
+
+# Edits from the map app's hydrofabric editor, as an ordered list of patches.
+# They're saved to a log, never to the CONUS hydrofabric itself, and applied
+# to everything subset from it (see data_processing/hydrofabric_patches.py).
+# GET: the saved patches, so the map can draw them over the unedited tiles.
+# POST {version, patches}: check more against the hydrofabric and save them.
+# DELETE: forget all saved patches.
+hydrofabric_patch_lock = threading.Lock()
+
+
+@main.route("/hydrofabric_patches", methods=["GET"])
+def get_hydrofabric_patches():
+    try:
+        patches = load_patch_log()
+    except (OSError, ValueError) as exc:
+        return jsonify({"error": f"Couldn't read {FilePaths.hydrofabric_patches}: {exc}"}), 500
+    return jsonify({"patches": patches}), 200
+
+
+@main.route("/hydrofabric_patches", methods=["POST"])
+def save_hydrofabric_patches():
+    data = json.loads(request.data.decode("utf-8"))
+    new_patches = data.get("patches")
+    hydrofabric_path = FilePaths.conus_hydrofabric
+    if not hydrofabric_path.exists():
+        return jsonify({"error": f"Hydrofabric not found at {hydrofabric_path}"}), 404
+
+    with hydrofabric_patch_lock:
+        try:
+            validate_patches(new_patches)
+            patches = load_patch_log() + new_patches
+            check_gage_moves(hydrofabric_path, patches)
+            # Builds (and caches) the patched network graph that subsets will
+            # use, which checks the connectivity edits make a valid network.
+            get_network_graph(hydrofabric_path, FilePaths.hydrofabric_graph, patches)
+        except PatchError as exc:
+            logger.warning("Hydrofabric patches not saved: %s", exc)
+            return jsonify({"error": str(exc)}), 400
+        write_patch_log(patches)
+    logger.info("Saved %d hydrofabric edit(s); %d in total", len(new_patches), len(patches))
+    return jsonify({"saved": len(new_patches), "total": len(patches)}), 200
+
+
+@main.route("/hydrofabric_patches", methods=["DELETE"])
+def clear_hydrofabric_patches():
+    with hydrofabric_patch_lock:
+        write_patch_log([])
+    logger.info("Cleared saved hydrofabric edits")
+    return jsonify({"patches": []}), 200
+
+
+# Catchments upstream of a catchment by the network graph with the saved
+# connectivity edits applied, for highlighting a selection on the map when
+# those edits make the tiles' upstream index wrong. body: {cat_id,
+# include_outlet}; returns {ids: [N, ...]} where each wb-N / cat-N is upstream
+# (flowpath and catchment numbers match 1:1, and wb ids are the graph's names).
+@main.route("/upstream_ids", methods=["POST"])
+def upstream_ids():
+    data = json.loads(request.data.decode("utf-8"))
+    digits = "".join(ch for ch in str(data.get("cat_id", "")) if ch.isdigit())
+    if not digits:
+        return jsonify({"error": "Missing catchment ID"}), 400
+    names = get_upstream_ids(f"cat-{int(digits)}", bool(data.get("include_outlet", True)))
+    ids = [int(name[3:]) for name in names if name.startswith("wb-")]
+    return jsonify({"ids": ids}), 200
 
 
 # Failures ngiab_data_cli logs without exiting non-zero.

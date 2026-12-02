@@ -1,11 +1,12 @@
 import logging
 import sqlite3
-from functools import cache
+from functools import cache, lru_cache
 from pathlib import Path
 from typing import List, Optional, Set, Union
 
 import igraph as ig
 from data_processing.file_paths import FilePaths
+from data_processing.hydrofabric_patches import apply_connectivity, connectivity_edits, patches_for
 
 logger = logging.getLogger(__name__)
 
@@ -122,10 +123,38 @@ def get_graph(
     return network_graph
 
 
+# A few patched graphs, keyed by their connectivity edits: each is a full copy
+# of the network, and the edits change only when they're saved.
+@lru_cache(maxsize=2)
+def _patched_graph(gpkg_path: Path, pickled_graph_path: Path, edits: tuple) -> ig.Graph:
+    logger.info("Applying %d connectivity edit(s) to the network graph", len(edits))
+    return apply_connectivity(get_graph(gpkg_path, pickled_graph_path), edits)
+
+
+def get_network_graph(
+    gpkg_path: Path = FilePaths.conus_hydrofabric,
+    pickled_graph_path: Path = FilePaths.hydrofabric_graph,
+    patches: Optional[List[dict]] = None,
+) -> ig.Graph:
+    """
+    The network graph with hydrofabric connectivity edits applied: the given
+    patches, or by default the ones saved for the hydrofabric (see
+    hydrofabric_patches.patches_for). This is the graph subsetting uses, so
+    edits change which features a subset contains.
+    """
+    if patches is None:
+        patches = patches_for(gpkg_path)
+    edits = connectivity_edits(patches)
+    if not edits:
+        return get_graph(gpkg_path, pickled_graph_path)
+    return _patched_graph(gpkg_path, pickled_graph_path, edits)
+
+
 def get_outlet_id(
     wb_or_cat_id: str,
     hydrofabric: Path = FilePaths.conus_hydrofabric,
     pickled_graph_path: Path = FilePaths.hydrofabric_graph,
+    patches: Optional[List[dict]] = None,
 ) -> str | None:
     """
     Retrieves the ID of the node downstream of the given node in the hydrological network.
@@ -140,6 +169,7 @@ def get_outlet_id(
         wb_or_cat_id (str): The ID of the waterbody or catchment.
         hydrofabric (Path): The path to the hydrofabric geopackage.
         pickled_graph_path (Path): The path to the pickled graph.
+        patches (List[dict], optional): Hydrofabric edits; see get_network_graph.
 
     Returns:
         str: The ID of the node downstream of the specified node.
@@ -148,7 +178,7 @@ def get_outlet_id(
     # remove everything that isn't a digit, then prepend wb- to get the graph node name
     stem = "".join(filter(str.isdigit, wb_or_cat_id))
     name = f"wb-{stem}"
-    graph = get_graph(hydrofabric, pickled_graph_path)
+    graph = get_network_graph(hydrofabric, pickled_graph_path, patches)
     node_index = graph.vs.find(name=name).index
     # this returns the current node, and every node downstream of it in order
     downstream_node = graph.subcomponent(node_index, mode="OUT")
@@ -159,7 +189,9 @@ def get_outlet_id(
     return None
 
 
-def get_upstream_cats(names: Union[str, List[str]]) -> Set[str]:
+def get_upstream_cats(
+    names: Union[str, List[str]], patches: Optional[List[dict]] = None
+) -> Set[str]:
     """
     Retrieves IDs of all catchments upstream of, and including, the given catchment in the
     hydrological network.
@@ -169,12 +201,13 @@ def get_upstream_cats(names: Union[str, List[str]]) -> Set[str]:
 
     Args:
         names (Union[str, List[str]]): A single node name or a list of catchments names.
+        patches (List[dict], optional): Hydrofabric edits; see get_network_graph.
 
     Returns:
         Set[str]: A list of IDs for all nodes upstream of the specified node(s). INCLUDING THE INPUT
         NODES.
     """
-    graph = get_graph()
+    graph = get_network_graph(patches=patches)
     if isinstance(names, str):
         names = [names]
     # still keeping track of parent ids do we don't read info from overlapping networks more than
@@ -209,6 +242,7 @@ def get_upstream_ids(
     include_outlet: bool = True,
     gpkg_path: Path = FilePaths.conus_hydrofabric,
     pickled_graph_path: Path = FilePaths.hydrofabric_graph,
+    patches: Optional[List[dict]] = None,
 ) -> Set[str]:
     """
     Retrieves IDs of all nodes upstream of, and including, the given nodes in the hydrological
@@ -222,18 +256,23 @@ def get_upstream_ids(
         include_outlet (bool): If True, includes the outlet node in the returned set. Defaults to True.
         gpkg_path (Path): The path to the hydrofabric geopackage.
         pickled_graph_path (Path): The path to the pickled graph.
+        patches (List[dict], optional): Hydrofabric edits; see get_network_graph.
 
     Returns:
         Set[str]: A list of IDs for all nodes upstream of the specified node(s). INCLUDING THE INPUT
         NODES.
     """
-    graph = get_graph(gpkg_path, pickled_graph_path)
+    if patches is None:
+        patches = patches_for(gpkg_path)
+    graph = get_network_graph(gpkg_path, pickled_graph_path, patches)
     if isinstance(names, str):
         names = [names]
     parent_ids = set()
     for name in names:
         if ("wb" in name or "cat" in name) and include_outlet:
-            name = get_outlet_id(name, hydrofabric=gpkg_path, pickled_graph_path=pickled_graph_path)
+            name = get_outlet_id(
+                name, hydrofabric=gpkg_path, pickled_graph_path=pickled_graph_path, patches=patches
+            )
         if name in parent_ids:
             continue
         try:

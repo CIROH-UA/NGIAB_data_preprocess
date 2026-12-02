@@ -1,0 +1,165 @@
+/* Hydrofabric editor panel (static/js/hydrofabric_editor). Colours fall back
+   to neutral values outside a daisyUI theme. */
+
+/* While the editor is open it replaces the rest of the sidebar. */
+#sidebar.editing-hydrofabric > :not(#hydrofabric-editor) {
+  display: none;
+}
+
+#modify-hydrofabric-button .badge[hidden] {
+  display: none;
+}
+
+.hfe {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.hfe[hidden] {
+  display: none;
+}
+
+.hfe-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-color, #ccc);
+}
+
+.hfe-header h2 {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+
+.hfe-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--color-base-300, #f4f4f4);
+  border: 1px solid var(--border-color, #ccc);
+  border-radius: 12px;
+  padding: 14px 16px;
+}
+
+.hfe-tools {
+  width: 100%;
+}
+
+.hfe-tools .hfe-tool {
+  flex: 1;
+}
+
+.hfe-tool[aria-pressed="true"] {
+  background: var(--color-primary, #1f6feb);
+  color: var(--color-primary-content, #fff);
+}
+
+.hfe-help {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  opacity: 0.7;
+}
+
+.hfe-status {
+  font-size: 0.8rem;
+  line-height: 1.4;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border-left: 3px solid var(--color-info, #1f6feb);
+  background: color-mix(in srgb, var(--color-info, #1f6feb) 12%, transparent);
+}
+
+.hfe-status[hidden] {
+  display: none;
+}
+
+.hfe-status[data-kind="ok"] {
+  border-color: var(--color-success, #2fbf71);
+  background: color-mix(in srgb, var(--color-success, #2fbf71) 12%, transparent);
+}
+
+.hfe-status[data-kind="warn"] {
+  border-color: var(--color-warning, #f08c00);
+  background: color-mix(in srgb, var(--color-warning, #f08c00) 14%, transparent);
+}
+
+.hfe-status[data-kind="error"] {
+  border-color: var(--color-error, #e5484d);
+  background: color-mix(in srgb, var(--color-error, #e5484d) 14%, transparent);
+  white-space: pre-wrap;
+}
+
+.hfe-history-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.hfe-history-header h3 {
+  margin: 0;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  opacity: 0.75;
+}
+
+.hfe-history-buttons {
+  display: flex;
+  gap: 6px;
+}
+
+.hfe-empty {
+  margin: 0;
+  font-size: 0.8rem;
+  opacity: 0.6;
+}
+
+.hfe-empty[hidden] {
+  display: none;
+}
+
+.hfe-patches {
+  margin: 0;
+  padding-left: 1.6em;
+  max-height: 40vh;
+  overflow-y: auto;
+  font-family: var(--font-mono, monospace);
+  font-size: 0.75rem;
+  line-height: 1.6;
+}
+
+.hfe-patch-saved {
+  opacity: 0.55;
+}
+
+.hfe-patch-saved::after {
+  content: " ✓";
+}
+
+.hfe-patch-undone {
+  opacity: 0.4;
+  text-decoration: line-through;
+}
+
+.hfe-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.hfe-actions .hfe-save {
+  grid-column: 1 / -1;
+}
+
+.hfe-actions .hfe-clear {
+  grid-column: 1 / -1;
+}
+
+.hfe-actions [hidden] {
+  display: none;
+}

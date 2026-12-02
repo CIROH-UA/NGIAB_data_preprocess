@@ -11,6 +11,7 @@
     <link href="https://cdn.jsdelivr.net/npm/daisyui@5/themes.css" rel="stylesheet" type="text/css" />
     <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/main.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/hydrofabric_editor.css') }}">
     <script src="https://ajax.googleapis.com/ajax/libs/jquery/3.7.1/jquery.min.js"></script>
     <script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
     <link href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css" rel="stylesheet" />
@@ -32,6 +33,9 @@
 <body>
     <main id="app-layout">
         <aside id="sidebar">
+            <!-- Hydrofabric editor panel; replaces the rest of the sidebar while open. -->
+            <div id="hydrofabric-editor" hidden></div>
+
             <div id="sidebar-title">
                 <svg class="sidebar-logo" viewBox="0 0 24 24">
                     <path d="M12 2 2 7l10 5 10-5-10-5zM2 12l10 5 10-5-2.5-1.25L12 14.5l-7.5-3.75L2 12zm0 5 10 5 10-5-2.5-1.25L12 19.5l-7.5-3.75L2 17z"/>
@@ -63,6 +67,10 @@
                     Gages are entered as <code>gage-01646500</code> or <code>USGS-01646500</code>,
                     anything else is a catchment.
                 </p>
+                <button type="button" id="modify-hydrofabric-button" class="btn btn-soft btn-sm btn-block mt-2">
+                    Modify Hydrofabric
+                    <span id="hydrofabric-unsaved-badge" class="badge badge-warning badge-sm" hidden></span>
+                </button>
             </fieldset>
 
             <!-- Forcing period and data source -->
@@ -377,6 +385,7 @@
     <script src="{{ url_for('static', filename='js/console.js') }}"></script>
     <script src="{{ url_for('static', filename='js/results_viewer.js') }}"></script>
     <script type="module" src="{{ url_for('static', filename='js/data_processing.js') }}"></script>
+    <script type="module" src="{{ url_for('static', filename='js/hydrofabric_editor_app.js') }}"></script>
 
 
 </body>
