@@ -16,6 +16,7 @@ const editor = new HydrofabricEditor({
     load: async () => [],                // patches already applied
     save: async (patches) => {},         // apply these (throw to reject)
     clear: async () => {},               // forget the saved patches
+    nextNexusIds: async () => ({ terminal: "tnx-1", coastal: "cnx-1" }), // unused ids
   },
   onClose: () => {},                     // the panel's Back button
 });
@@ -31,7 +32,8 @@ gives `{ version, patches }`.
 | op | fields | meaning |
 | --- | --- | --- |
 | `move_gage` | `gage`, `from`, `to`, `location` | Move gage `gage` (USGS site number, e.g. `"10154200"`) from flowpath `from` to `to` (`"wb-123"`). `location` is where it was dropped, for drawing only. |
-| `set_downstream` | `id`, `from`, `to` | Make flowpath `id` drain into flowpath `to` instead of `from` (`null` = terminal). |
+| `add_nexus` | `id`, `type`, `location` | A new terminal (`"tnx-N"`, type `"terminal"`) or coastal (`"cnx-N"`, type `"coastal"`) nexus at `[lon, lat]`. Discarded if nothing drains into it. |
+| `set_downstream` | `id`, `from`, `to` | Make flowpath `id` drain into `to` instead of `from`: a flowpath (`"wb-N"`, through its inflow nexus `nex-N`) or a terminal/coastal nexus. |
 
 The Python side is `modules/data_processing/hydrofabric_patches.py`. In the
 NGIAB app, saved patches never modify the CONUS hydrofabric. They're kept in a
@@ -40,8 +42,14 @@ log and applied to everything subset from it, in order:
 - `set_downstream` patches are applied to a copy of the network graph, which
   decides which features a subset contains. While there are any, the map
   highlights upstreams from that graph, not the tiles' upstream index.
-- `move_gage` patches decide which catchment a gage input resolves to, and
-  are written into each subset's `flowpath-attributes.gage`.
+- Every patch is then written into the subset's tables: toids, the nexus
+  references that follow a flowpath's outlet, new and removed nexuses, and
+  gages with their `gage_nex_id`. Derived attributes (hydroseq, mainstem,
+  order, drainage areas) aren't recalculated.
+- `move_gage` patches also decide which catchment a gage input resolves to.
+- When the hydrofabric is re-downloaded, the features the patches refer to
+  are compared between versions; if they differ the user is asked before
+  updating, and the patches are kept in a dated file if they go ahead.
 
 ## Tools
 
@@ -50,6 +58,7 @@ log and applied to everything subset from it, in order:
 - **Connectivity** draws flow-direction arrows. Hovering a flowpath links its
   last point to the first point of its downstream flowpath (by `toid`). Drag
   from one flowpath to another to reconnect it; the drag snaps to the
-  target's first point.
+  target's first point. "Add terminal/coastal nexus" places a nexus that
+  flowpaths can be dragged onto to leave the network.
 
 New tools subclass `MapTool` (`map_tool.js`) and are passed in `tools`.

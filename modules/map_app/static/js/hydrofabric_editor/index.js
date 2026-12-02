@@ -6,6 +6,7 @@ export { ConnectivityTool } from "./connectivity_tool.js";
 export {
   PATCH_FORMAT_VERSION,
   PatchStack,
+  addNexusPatch,
   deriveState,
   describePatch,
   moveGagePatch,

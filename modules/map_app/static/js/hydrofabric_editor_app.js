@@ -27,6 +27,9 @@ const backend = {
   async clear() {
     return requestJson("/hydrofabric_patches", { method: "DELETE" });
   },
+  async nextNexusIds() {
+    return requestJson("/hydrofabric_next_nexus_ids");
+  },
   async save(patches) {
     return requestJson("/hydrofabric_patches", {
       method: "POST",
@@ -36,15 +39,23 @@ const backend = {
   },
 };
 
+// Terminal nexus numbers start here; flowpath (and so nex-) numbers stay below.
+const TERMINAL_NEXUS_MIN = 1_000_000_000;
+
 // How the editor reads this app's vector tiles (see map_layers.js).
 const editorConfig = {
   flowpaths: {
     source: "flowpaths",
     sourceLayer: "flowpaths",
     queryLayers: ["flowpaths-hover"],
-    // toid is the numeric id of the downstream nexus, and nex-N always
-    // drains into wb-N, so it's also the downstream flowpath's number.
-    downstreamOf: (feature) => feature.properties.toid || null,
+    // toid is the number of the downstream nexus. nex-N always drains into
+    // wb-N, so for those it's also the downstream flowpath's; terminal
+    // nexuses (tnx-N) are numbered from TERMINAL_NEXUS_MIN.
+    downstreamOf: (feature) => {
+      const toid = feature.properties.toid;
+      if (!toid) return null;
+      return toid >= TERMINAL_NEXUS_MIN ? `tnx-${toid}` : `wb-${toid}`;
+    },
     // The tiles' preorder index: b's upstreams are the flowpaths with
     // upstream_id in (b.upstream_id, b.upstream_id + b.num_upstreams].
     isUpstreamOf: (a, b) => {

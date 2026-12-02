@@ -163,3 +163,13 @@
 .hfe-actions [hidden] {
   display: none;
 }
+
+.hfe-controls {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.hfe-controls[hidden] {
+  display: none;
+}

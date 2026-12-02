@@ -7,7 +7,9 @@
 //   container  an element to render the panel into
 //   config     how to read those sources (see DEFAULT_CONFIG and README.md)
 //   backend    optional { load(): Promise<patch[]>, save(patches): Promise,
-//              clear(): Promise } (each optional; save rejects to refuse)
+//              clear(): Promise, nextNexusIds(): Promise<{terminal, coastal}> }
+//              (each optional; save rejects to refuse; nextNexusIds gives the
+//              first unused "tnx-N"/"cnx-N" ids after the saved patches)
 //   onClose    optional, called when the panel's Back button is pressed
 
 import { lineEnds, nearestOnFeatures } from "./geometry.js";
@@ -29,8 +31,9 @@ export const DEFAULT_CONFIG = {
     sourceLayer: "flowpaths",
     // Rendered layers hit-tested to find flowpaths under the cursor.
     queryLayers: ["flowpaths"],
-    // Feature -> the number of the flowpath it drains into, or null.
-    downstreamOf: (feature) => feature.properties.toid || null,
+    // Feature -> the hydrofabric id of what it drains into: a flowpath
+    // ("wb-N") or a terminal/coastal nexus ("tnx-N", "cnx-N"), or null.
+    downstreamOf: (feature) => feature.properties.toid ? `wb-${feature.properties.toid}` : null,
     // Optional (a, b) -> whether flowpath feature a is upstream of b.
     isUpstreamOf: null,
   },
@@ -146,6 +149,9 @@ export class HydrofabricEditor extends EventTarget {
       button.classList.toggle("btn-active", button.dataset.tool === id);
     }
     this.#ui.help.textContent = tool.help ?? "";
+    const controls = tool.controls?.() ?? [];
+    this.#ui.controls.replaceChildren(...controls);
+    this.#ui.controls.hidden = !controls.length;
     this.setStatus("");
   }
 
@@ -190,6 +196,22 @@ export class HydrofabricEditor extends EventTarget {
     } catch (err) {
       this.setStatus(`Clearing saved changes failed: ${err.message}`, "error");
     }
+  }
+
+  // The id for a new terminal ("tnx-N") or coastal ("cnx-N") nexus: the next
+  // after the backend's (which counts the saved patches) and this session's.
+  async nextNexusId(type) {
+    const prefix = { terminal: "tnx", coastal: "cnx" }[type];
+    let next = 1;
+    if (this.backend?.nextNexusIds) {
+      next = Number((await this.backend.nextNexusIds())[type].split("-")[1]);
+    }
+    for (const patch of [...this.stack.saved, ...this.stack.edits]) {
+      if (patch.op === "add_nexus" && patch.id.startsWith(`${prefix}-`)) {
+        next = Math.max(next, Number(patch.id.split("-")[1]) + 1);
+      }
+    }
+    return `${prefix}-${next}`;
   }
 
   // The applied patches as a JSON document.
@@ -310,6 +332,7 @@ export class HydrofabricEditor extends EventTarget {
     });
 
     ui.help = el("p", { className: "hfe-help" });
+    ui.controls = el("div", { className: "hfe-controls", hidden: true });
     ui.status = el("div", { className: "hfe-status", hidden: true });
     ui.status.setAttribute("role", "status");
 
@@ -342,6 +365,7 @@ export class HydrofabricEditor extends EventTarget {
       el("section", { className: "hfe-section" },
         el("div", { className: "join hfe-tools", role: "group" }, ...ui.toolButtons),
         ui.help,
+        ui.controls,
         ui.status),
       el("section", { className: "hfe-section" },
         el("div", { className: "hfe-history-header" },

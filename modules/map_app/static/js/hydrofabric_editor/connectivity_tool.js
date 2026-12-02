@@ -1,12 +1,14 @@
 // Connectivity tool: draws each flowpath's flow direction, shows where a
 // hovered flowpath drains (a line from its last point to the first point of
 // its downstream flowpath, by toid rather than geometry), and lets a flowpath
-// be re-pointed by dragging from it to another flowpath. Drops snap to the
-// target's first (most upstream) point and record a set_downstream patch.
+// be re-pointed by dragging from it to another flowpath or to a terminal /
+// coastal nexus placed with the tool's buttons. Drops snap to the target's
+// first (most upstream) point, or onto the nexus, and record a set_downstream
+// patch. A placed nexus nothing drains into is discarded when subsetting.
 
 import { EMPTY_COLLECTION, MATCH_NONE, MapTool } from "./map_tool.js";
 import { screenDistance } from "./geometry.js";
-import { setDownstreamPatch } from "./patches.js";
+import { addNexusPatch, setDownstreamPatch } from "./patches.js";
 
 const COLORS = {
   arrows: "#0b4f8a",
@@ -16,6 +18,13 @@ const COLORS = {
   hover: "#ffb000",
   patched: "#d63384",
   drag: "#2fbf71",
+  terminal: "#7a1f2b",
+  coastal: "#0f8b8d",
+};
+
+const NEXUS_TYPES = {
+  terminal: "Terminal nexus: the flowpaths draining into it leave the network.",
+  coastal: "Coastal nexus: the flowpaths draining into it end at the coast.",
 };
 
 const ARROW_IMAGE = "hfe-flow-arrow";
@@ -27,6 +36,7 @@ const L = {
   dashed: "hfe-conn-lines-dashed",
   solid: "hfe-conn-lines-solid",
   points: "hfe-conn-points",
+  nexuses: "hfe-conn-nexuses",
 };
 
 export class ConnectivityTool extends MapTool {
@@ -35,11 +45,28 @@ export class ConnectivityTool extends MapTool {
   help =
     "Arrows show each flowpath's direction. Hover a flowpath to see where it drains " +
     "(its toid). To change that, press on a flowpath and drag to the flowpath it " +
-    "should drain into; the line snaps to that flowpath's upstream end. Pink lines " +
-    "are connections you've changed.";
+    "should drain into; the line snaps to that flowpath's upstream end. To make " +
+    "flowpaths leave the network, add a terminal or coastal nexus and drag them onto " +
+    "it; one nothing drains into is discarded. Pink lines are connections you've changed.";
 
   #hover = null; // { number, features: [...] } drawn for the hovered flowpath
-  #overlay = { hover: [], drag: [], patched: [] };
+  #overlay = { hover: [], drag: [], patched: [], nexuses: [] };
+  #placing = null; // nexus type being placed, until the map is clicked
+  #controls = null;
+
+  // Buttons shown under the tool's help.
+  controls() {
+    this.#controls ??= Object.keys(NEXUS_TYPES).map((type) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn btn-sm hfe-add-nexus";
+      button.textContent = `Add ${type} nexus`;
+      button.title = NEXUS_TYPES[type];
+      button.addEventListener("click", () => this.#startPlacing(type));
+      return button;
+    });
+    return this.#controls;
+  }
 
   setup() {
     const { flowpaths, minZoom } = this.config;
@@ -113,7 +140,7 @@ export class ConnectivityTool extends MapTool {
       id: L.points,
       type: "circle",
       source: OVERLAY,
-      filter: ["==", ["geometry-type"], "Point"],
+      filter: ["all", ["==", ["geometry-type"], "Point"], ["!=", ["get", "kind"], "nexus"]],
       paint: {
         "circle-radius": ["match", ["get", "kind"], "snap", 7, 5],
         "circle-color": [
@@ -127,30 +154,61 @@ export class ConnectivityTool extends MapTool {
         "circle-stroke-width": 1.5,
       },
     });
+    // Added terminal/coastal nexuses; faded while nothing drains into them.
+    this.addLayer({
+      id: L.nexuses,
+      type: "circle",
+      source: OVERLAY,
+      filter: ["==", ["get", "kind"], "nexus"],
+      paint: {
+        "circle-radius": 8,
+        "circle-color": ["match", ["get", "type"], "coastal", COLORS.coastal, COLORS.terminal],
+        "circle-opacity": ["case", ["get", "connected"], 1, 0.45],
+        "circle-stroke-color": "#ffffff",
+        "circle-stroke-width": 2.5,
+      },
+    });
 
     this.on("mousemove", (e) => this.#onMouseMove(e));
     this.on("mouseout", () => this.#clearHover());
     this.on("mousedown", (e) => this.#onPress(e));
     this.on("touchstart", (e) => this.#onPress(e));
+    this.on("click", (e) => this.#onClick(e));
   }
 
   teardown() {
     this.#hover = null;
-    this.#overlay = { hover: [], drag: [], patched: [] };
+    this.#placing = null;
+    this.#overlay = { hover: [], drag: [], patched: [], nexuses: [] };
   }
 
-  // Redraw the connections changed by patches (and the hovered one, whose
-  // downstream may have just changed).
+  cancel() {
+    super.cancel();
+    if (this.#placing) {
+      this.#placing = null;
+      this.map.getCanvas().style.cursor = "";
+      this.editor.setStatus("Placing cancelled.");
+    }
+  }
+
+  // Redraw the added nexuses and the connections changed by patches (and the
+  // hovered one, whose downstream may have just changed).
   refresh() {
     const { ids } = this.config;
+    const { downstream, nexuses } = this.editor.state;
+    const drainsInto = new Set(downstream.values());
+
+    this.#overlay.nexuses = [...nexuses].map(([id, { type, location }]) =>
+      point(location, { kind: "nexus", id, type, connected: drainsInto.has(id) })
+    );
+
     const patched = [];
-    for (const [id, to] of this.editor.state.downstream) {
-      if (to == null) continue;
+    for (const [id, to] of downstream) {
       const from = this.editor.flowpathEnds(ids.flowpathNumber(id));
-      const into = this.editor.flowpathEnds(ids.flowpathNumber(to));
+      const into = this.#targetPoint(to);
       if (from && into) {
-        patched.push(line(from.end, into.start, { kind: "patched" }));
-        patched.push(point(into.start, { kind: "patched" }));
+        patched.push(line(from.end, into, { kind: "patched" }));
+        if (!nexuses.has(to)) patched.push(point(into, { kind: "patched" }));
       }
     }
     this.#overlay.patched = patched;
@@ -164,27 +222,91 @@ export class ConnectivityTool extends MapTool {
   }
 
   #render() {
-    const { hover, drag, patched } = this.#overlay;
-    this.setData(OVERLAY, { type: "FeatureCollection", features: [...patched, ...hover, ...drag] });
+    const { hover, drag, patched, nexuses } = this.#overlay;
+    this.setData(OVERLAY, {
+      type: "FeatureCollection",
+      features: [...patched, ...hover, ...drag, ...nexuses],
+    });
   }
 
-  // The downstream flowpath number of a flowpath, after patches:
-  // { number (null if terminal), patched }.
+  // What a flowpath drains into, after patches: { id (a hydrofabric id like
+  // "wb-12" or "tnx-34", or null), patched }.
   #downstream(number, feature) {
     const { ids, flowpaths } = this.config;
     const edits = this.editor.state.downstream;
     const id = ids.flowpath(number);
-    if (edits.has(id)) {
-      const to = edits.get(id);
-      return { number: to == null ? null : ids.flowpathNumber(to), patched: true };
-    }
-    return { number: flowpaths.downstreamOf(feature) ?? null, patched: false };
+    if (edits.has(id)) return { id: edits.get(id), patched: true };
+    return { id: flowpaths.downstreamOf(feature) ?? null, patched: false };
   }
 
+  // Where a connection into `id` ends: a flowpath's first point or an added
+  // nexus's location, or null if that isn't known (not loaded, or an
+  // existing terminal nexus, which the tiles don't place).
+  #targetPoint(id) {
+    if (id == null) return null;
+    const nexus = this.editor.state.nexuses.get(id);
+    if (nexus) return nexus.location;
+    if (!id.startsWith("wb-")) return null;
+    return this.editor.flowpathEnds(this.config.ids.flowpathNumber(id))?.start ?? null;
+  }
+
+  #flowpathNumber(id) {
+    return id?.startsWith("wb-") ? this.config.ids.flowpathNumber(id) : null;
+  }
+
+  // ---- Placing nexuses ----
+
+  #startPlacing(type) {
+    super.cancel();
+    this.#placing = type;
+    this.map.getCanvas().style.cursor = "crosshair";
+    this.editor.setStatus(`Click the map to place a ${type} nexus (Esc to cancel).`);
+  }
+
+  async #onClick(e) {
+    const type = this.#placing;
+    if (!type) return;
+    this.#placing = null;
+    this.map.getCanvas().style.cursor = "";
+    try {
+      const id = await this.editor.nextNexusId(type);
+      this.editor.stack.push(addNexusPatch({ id, type, location: e.lngLat.toArray() }));
+      this.editor.setStatus(
+        `Added ${type} nexus ${id}. Drag flowpaths onto it; it's discarded if none drain into it.`,
+        "ok"
+      );
+    } catch (err) {
+      this.editor.setStatus(`Couldn't add a nexus: ${err.message}`, "error");
+    }
+  }
+
+  // The added nexus within `radius` px of screen point p, nearest first.
+  #nexusAt(p, radius) {
+    let best = null;
+    for (const [id, { type, location }] of this.editor.state.nexuses) {
+      const d = screenDistance(this.map.project(location), p);
+      if (d <= radius && (!best || d < best.distance)) best = { id, type, location, distance: d };
+    }
+    return best;
+  }
+
+  // ---- Hover ----
+
   #onMouseMove(e) {
-    if (this.dragging) return;
+    if (this.dragging || this.#placing) return;
     if (this.map.getZoom() < this.config.minZoom) {
       this.#clearHover();
+      return;
+    }
+    const nexus = this.#nexusAt(e.point, this.config.hitRadius);
+    if (nexus) {
+      this.#clearHover();
+      const count = [...this.editor.state.downstream.values()].filter((to) => to === nexus.id).length;
+      this.editor.setStatus(
+        count
+          ? `${nexus.id} (${nexus.type}): ${count === 1 ? "1 flowpath drains" : `${count} flowpaths drain`} into it.`
+          : `${nexus.id} (${nexus.type}): nothing drains into it yet, so it would be discarded.`
+      );
       return;
     }
     const hit = this.editor.nearestFlowpath(e.point, this.config.hitRadius);
@@ -202,24 +324,27 @@ export class ConnectivityTool extends MapTool {
     const id = ids.flowpath(hit.number);
     const down = this.#downstream(hit.number, hit.features[0]);
     const ends = this.editor.flowpathEnds(hit.number);
-    const into = down.number != null ? this.editor.flowpathEnds(down.number) : null;
+    const into = this.#targetPoint(down.id);
 
     this.#overlay.hover =
       ends && into
-        ? [line(ends.end, into.start, { kind: "hover" }), point(into.start, { kind: "hover" })]
+        ? [line(ends.end, into, { kind: "hover" }), point(into, { kind: "hover" })]
         : [];
-    this.#highlight(hit.number, down.number);
+    this.#highlight(hit.number, this.#flowpathNumber(down.id));
     this.#render();
 
     const edited = down.patched ? " (edited)" : "";
-    if (down.number == null) {
-      this.editor.setStatus(`${id} is terminal: it has no downstream flowpath${edited}.`);
+    if (down.id == null) {
+      this.editor.setStatus(`${id} has no downstream${edited}.`);
+    } else if (!down.id.startsWith("wb-")) {
+      this.editor.setStatus(
+        `${id} drains into ${down.id}${edited}, out of the network. Drag from it to reconnect.`
+      );
     } else {
-      const downId = ids.flowpath(down.number);
       this.editor.setStatus(
         into
-          ? `${id} drains into ${downId}${edited}. Drag from it to reconnect.`
-          : `${id} drains into ${downId}${edited}, which isn't loaded in view.`
+          ? `${id} drains into ${down.id}${edited}. Drag from it to reconnect.`
+          : `${id} drains into ${down.id}${edited}, which isn't loaded in view.`
       );
     }
   }
@@ -244,8 +369,10 @@ export class ConnectivityTool extends MapTool {
     );
   }
 
+  // ---- Dragging a connection ----
+
   #onPress(e) {
-    if (this.map.getZoom() < this.config.minZoom) return;
+    if (this.#placing || this.map.getZoom() < this.config.minZoom) return;
     const source = this.editor.nearestFlowpath(e.point, this.config.hitRadius);
     const sourceEnds = source && this.editor.flowpathEnds(source.number);
     if (!sourceEnds) return; // not on a flowpath: let the map pan
@@ -258,14 +385,15 @@ export class ConnectivityTool extends MapTool {
 
     const onMove = (moveEvent) => {
       target = this.#snapTarget(moveEvent.point, source, current);
-      const end = target?.start ?? moveEvent.lngLat.toArray();
+      const end = target?.point ?? moveEvent.lngLat.toArray();
       const valid = Boolean(target?.valid);
       this.#overlay.drag = [line(sourceEnds.end, end, { kind: "drag", valid })];
-      if (target) this.#overlay.drag.push(point(target.start, { kind: "snap", valid }));
-      this.#highlight(source.number, target?.number ?? null, valid);
+      if (target) this.#overlay.drag.push(point(target.point, { kind: "snap", valid }));
+      this.#highlight(source.number, this.#flowpathNumber(target?.id), valid);
       this.#render();
       this.editor.setStatus(
-        target?.message ?? `Connecting ${sourceId} — drag to the flowpath it should drain into.`,
+        target?.message ??
+          `Connecting ${sourceId} — drag to the flowpath or nexus it should drain into.`,
         target && !valid ? "warn" : "info"
       );
     };
@@ -278,14 +406,8 @@ export class ConnectivityTool extends MapTool {
       if (!endEvent) {
         this.editor.setStatus("Connection cancelled.");
       } else if (target?.valid) {
-        this.editor.stack.push(
-          setDownstreamPatch({
-            id: sourceId,
-            from: current.number == null ? null : ids.flowpath(current.number),
-            to: ids.flowpath(target.number),
-          })
-        );
-        this.editor.setStatus(`${sourceId} now drains into ${ids.flowpath(target.number)}.`, "ok");
+        this.editor.stack.push(setDownstreamPatch({ id: sourceId, from: current.id, to: target.id }));
+        this.editor.setStatus(`${sourceId} now drains into ${target.id}.`, "ok");
       } else if (target) {
         this.editor.setStatus(target.message, "warn");
       }
@@ -294,16 +416,32 @@ export class ConnectivityTool extends MapTool {
     this.startDrag(e, onMove, onEnd);
   }
 
-  // The flowpath a connection dragged to screen point p snaps to: the one
-  // under the cursor, else the one whose first point is within snapRadius.
-  // Returns { number, start, valid, message } or null.
+  // What a connection dragged to screen point p snaps to: an added nexus
+  // within snapRadius, else the flowpath under the cursor, else the one whose
+  // first point is within snapRadius. Returns { id, point, valid, message }
+  // or null.
   #snapTarget(p, source, current) {
     const { hitRadius, snapRadius, ids, flowpaths } = this.config;
+    const sourceId = ids.flowpath(source.number);
+
+    const nexus = this.#nexusAt(p, snapRadius);
+    if (nexus) {
+      const already = current.id === nexus.id;
+      return {
+        id: nexus.id,
+        point: nexus.location,
+        valid: !already,
+        message: already
+          ? `${sourceId} already drains into ${nexus.id}.`
+          : `Drop to make ${sourceId} drain into ${nexus.type} nexus ${nexus.id}.`,
+      };
+    }
+
     let best = null;
     const hit = this.editor.nearestFlowpath(p, hitRadius, source.number);
     if (hit) {
       const ends = this.editor.flowpathEnds(hit.number);
-      if (ends) best = { number: hit.number, start: ends.start, feature: hit.features[0] };
+      if (ends) best = { number: hit.number, point: ends.start, feature: hit.features[0] };
     }
     if (!best) {
       let bestDistance = snapRadius;
@@ -314,24 +452,23 @@ export class ConnectivityTool extends MapTool {
         const d = screenDistance(this.map.project(ends.start), p);
         if (d <= bestDistance) {
           bestDistance = d;
-          best = { number, start: ends.start, feature: features[0] };
+          best = { number, point: ends.start, feature: features[0] };
         }
       }
     }
     if (!best) return null;
 
-    const sourceId = ids.flowpath(source.number);
     const targetId = ids.flowpath(best.number);
     let valid = true;
     let message = `Drop to make ${sourceId} drain into ${targetId}.`;
-    if (best.number === current.number) {
+    if (targetId === current.id) {
       valid = false;
       message = `${sourceId} already drains into ${targetId}.`;
     } else if (flowpaths.isUpstreamOf?.(best.feature, source.features[0])) {
       valid = false;
       message = `${targetId} is upstream of ${sourceId} (in the original network); connecting them would make a loop.`;
     }
-    return { ...best, valid, message };
+    return { id: targetId, point: best.point, valid, message };
   }
 }
 

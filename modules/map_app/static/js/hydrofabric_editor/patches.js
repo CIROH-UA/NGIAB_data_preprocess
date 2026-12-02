@@ -2,26 +2,36 @@
 //
 // Nothing here knows about the map or the server. A patch is a plain JSON
 // object; the list, in order, is what a backend applies to a hydrofabric
-// geopackage. Identifiers are the hydrofabric's own strings: flowpaths as
-// "wb-123", gages as their USGS site number ("10154200").
+// geopackage. Identifiers are the hydrofabric's own strings: flowpaths
+// "wb-123", nexuses "nex-123" (draining into wb-123), terminal nexuses
+// "tnx-123", coastal nexuses "cnx-123", gages their USGS site number
+// ("10154200"). modules/data_processing/hydrofabric_patches.py documents how
+// each changes the geopackage.
 //
 // Patch shapes (op -> fields):
 //
 //   move_gage       { gage, from, to, location }
-//     Reassign a gage from flowpath `from` to flowpath `to`. In the
-//     geopackage: "flowpath-attributes".gage = NULL where gage = <gage>, then
-//     "flowpath-attributes".gage = <gage> where id = <to>. `location` ([lon,
-//     lat], where it was dropped on `to`) is for drawing only.
+//     Reassign a gage from flowpath `from` to flowpath `to`. `location`
+//     ([lon, lat], where it was dropped on `to`) is for drawing only.
+//
+//   add_nexus       { id, type, location }
+//     A new terminal ("tnx-N", type "terminal") or coastal ("cnx-N", type
+//     "coastal") nexus at [lon, lat] for flowpaths to drain into. Discarded
+//     if nothing does.
 //
 //   set_downstream  { id, from, to }
-//     Make flowpath `id` drain into flowpath `to` instead of `from` (either
-//     may be null for a terminal flowpath). Downstream follows the network's
-//     toid, not the geometry.
+//     Make flowpath `id` drain into `to` instead of `from`: a flowpath, or a
+//     terminal/coastal nexus. Downstream follows the network's toid, not the
+//     geometry.
 
 export const PATCH_FORMAT_VERSION = 1;
 
 export function moveGagePatch({ gage, from, to, location }) {
   return { op: "move_gage", gage: String(gage), from, to, location };
+}
+
+export function addNexusPatch({ id, type, location }) {
+  return { op: "add_nexus", id, type, location };
 }
 
 export function setDownstreamPatch({ id, from, to }) {
@@ -33,8 +43,10 @@ export function describePatch(patch) {
   switch (patch.op) {
     case "move_gage":
       return `Move gage ${patch.gage}: ${patch.from ?? "?"} → ${patch.to}`;
+    case "add_nexus":
+      return `Add ${patch.type} nexus ${patch.id}`;
     case "set_downstream":
-      return `Connect ${patch.id} → ${patch.to ?? "(terminal)"} (was ${patch.from ?? "terminal"})`;
+      return `Connect ${patch.id} → ${patch.to} (was ${patch.from ?? "?"})`;
     default:
       return `${patch.op} ${JSON.stringify(patch)}`;
   }
@@ -43,18 +55,22 @@ export function describePatch(patch) {
 // The net effect of a list of patches, for drawing them over the unpatched
 // base data:
 //   gages:      Map gage -> { flowpath, location }   where each moved gage now is
-//   downstream: Map flowpath -> downstream flowpath  (null = terminal)
+//   downstream: Map flowpath -> what it drains into (a flowpath or nexus id)
+//   nexuses:    Map nexus id -> { type, location }   added terminal/coastal nexuses
 export function deriveState(patches) {
   const gages = new Map();
   const downstream = new Map();
+  const nexuses = new Map();
   for (const patch of patches) {
     if (patch.op === "move_gage") {
       gages.set(patch.gage, { flowpath: patch.to, location: patch.location ?? null });
+    } else if (patch.op === "add_nexus") {
+      nexuses.set(patch.id, { type: patch.type, location: patch.location });
     } else if (patch.op === "set_downstream") {
       downstream.set(patch.id, patch.to);
     }
   }
-  return { gages, downstream };
+  return { gages, downstream, nexuses };
 }
 
 // Patches already saved to the backend, then this session's edits with an
