@@ -201,7 +201,7 @@ Installed with uv: `uv run cli`
 
 - `-h`, `--help`: Show the help message and exit.
 - `--output_root`: Path to new default directory where outputs in the future will be stored.
-- `-i INPUT_FEATURE`, `--input_feature INPUT_FEATURE`: ID of feature to subset. Providing a prefix will automatically convert to catid, e.g., cat-5173 or gage-01646500 or wb-1234.
+- `-i INPUT_FEATURE`, `--input_feature INPUT_FEATURE`: ID of feature to subset. Providing a prefix will automatically convert to catid, e.g., cat-5173 or gage-01646500 or USGS-01646500 or wb-1234.
 - `--vpu VPU_ID` : The id of the vpu to subset e.g 01. 10 = 10L + 10U and 03 = 03N + 03S + 03W. `--help` will display all the options.
 - `-l`, `--latlon`: Use latitude and longitude instead of catid. Expects comma-separated values via the CLI, e.g., `python -m ngiab_data_cli -i 54.33,-69.4 -l -s`.
 - `-g`, `--gage`: Use gage ID instead of catid. Expects a single gage ID via the CLI, e.g., `python -m ngiab_data_cli -i 01646500 -g -s`.
@@ -223,7 +223,7 @@ Installed with uv: `uv run cli`
 - `-a`, `--all`: Run all operations. Equivalent to `-sfr` and `--run`.
 
 ## Usage notes
-- If your input has a prefix of `gage-`, you do not need to pass `-g`.
+- If your input has a prefix of `gage-` or `USGS-`, you do not need to pass `-g`.
 - The `-l`, `-g`, `-s`, `-f`, `-r` flags can be combined like normal CLI flags. For example, to subset, generate forcings, and create a realization, you can use `-sfr` or `-s -f -r`.
 - When using the `--all` flag, it automatically sets `subset`, `forcings`, `realization`, and `run` to `True`.
 - Using the `--run` flag automatically sets the `--validate` flag.
