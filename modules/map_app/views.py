@@ -31,7 +31,9 @@ from data_processing.graph_utils import get_network_graph, get_upstream_ids
 from data_processing.hydrofabric_patches import (
     PatchError,
     check_gage_moves,
+    check_new_nexuses,
     load_patch_log,
+    next_nexus_ids,
     validate_patches,
     write_patch_log,
 )
@@ -441,6 +443,7 @@ def save_hydrofabric_patches():
             validate_patches(new_patches)
             patches = load_patch_log() + new_patches
             check_gage_moves(hydrofabric_path, patches)
+            check_new_nexuses(hydrofabric_path, patches)
             # Builds (and caches) the patched network graph that subsets will
             # use, which checks the connectivity edits make a valid network.
             get_network_graph(hydrofabric_path, FilePaths.hydrofabric_graph, patches)
@@ -458,6 +461,13 @@ def clear_hydrofabric_patches():
         write_patch_log([])
     logger.info("Cleared saved hydrofabric edits")
     return jsonify({"patches": []}), 200
+
+
+# Ids for new terminal/coastal nexuses, after the hydrofabric's and the saved
+# patches': {"terminal": "tnx-N", "coastal": "cnx-N"}.
+@main.route("/hydrofabric_next_nexus_ids", methods=["GET"])
+def hydrofabric_next_nexus_ids():
+    return jsonify(next_nexus_ids(FilePaths.conus_hydrofabric, load_patch_log())), 200
 
 
 # Catchments upstream of a catchment by the network graph with the saved

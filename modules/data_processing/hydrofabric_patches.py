@@ -4,39 +4,104 @@ of the CONUS hydrofabric without modifying it.
 The patches come from the map app's hydrofabric editor
 (map_app/static/js/hydrofabric_editor/patches.js documents their shape), but
 are plain JSON, so any client can produce them. Identifiers are the
-hydrofabric's own: flowpaths as "wb-123", gages as their USGS site number
-("10154200").
+hydrofabric's own: flowpaths "wb-N", nexuses "nex-N" (which always drains
+into wb-N), terminal nexuses "tnx-N", coastal nexuses "cnx-N", and gages
+by USGS site number ("10154200").
+
+  move_gage       {gage, from, to, location}
+      Put the gage on flowpath `to` ("flowpath-attributes(-ml)".gage and
+      gage_nex_id move with it).
+  add_nexus       {id, type, location}
+      A new terminal ("tnx-N") or coastal ("cnx-N") nexus at [lon, lat], for
+      flowpaths to drain into. Discarded unless something does.
+  set_downstream  {id, from, to}
+      Make flowpath `id` drain into `to`: a flowpath (through its inflow
+      nexus, created for a headwater that has none) or a terminal/coastal
+      nexus. A nexus nothing drains into any more is removed.
 
 Saved patches are kept in a log (FilePaths.hydrofabric_patches) and take
-effect when subsetting from the CONUS hydrofabric:
-  - connectivity patches (set_downstream) are applied to the network graph,
-    which decides which features a subset contains (see graph_utils);
-  - gage patches (move_gage) decide which catchment a gage resolves to, and
-    are written into each subset geopackage.
+effect when subsetting from the CONUS hydrofabric: connectivity edits are
+applied to the network graph, which decides which features a subset contains
+(see graph_utils), and then every edit is written into the subset's tables.
+Derived attributes (hydroseq, mainstem, order, drainage areas, ds_id) are not
+recalculated.
 """
 
 import json
 import logging
 import os
 import sqlite3
+import struct
 import tempfile
 from datetime import datetime
+from functools import cache
 from pathlib import Path
 
 import igraph as ig
+import pyproj
 from data_processing.file_paths import FilePaths
+from shapely.geometry import Point
+from shapely.wkb import dumps as wkb_dumps
+from shapely.wkb import loads as wkb_loads
 
 logger = logging.getLogger(__name__)
 
 PATCH_FORMAT_VERSION = 1
+
+# Nexus id prefix -> (nexus.type, type of a divide/network row draining into it)
+NEXUS_KINDS = {
+    "nex": ("nexus", "network"),
+    "tnx": ("terminal", "terminal"),
+    "cnx": ("coastal", "coastal"),
+}
+# The types of nexus add_nexus can create, by prefix.
+NEW_NEXUS_TYPES = {"tnx": "terminal", "cnx": "coastal"}
+# What terminal and coastal nexuses drain into.
+OUTLET = "wb-0"
+
+FLOWPATH_ATTRIBUTE_TABLES = ("flowpath-attributes", "flowpath-attributes-ml")
 
 
 class PatchError(ValueError):
     """A patch is malformed or can't be applied."""
 
 
+def _has_prefix(value, *prefixes) -> bool:
+    if not isinstance(value, str) or "-" not in value:
+        return False
+    prefix, number = value.split("-", 1)
+    return prefix in prefixes and number.isdigit()
+
+
 def _is_flowpath_id(value) -> bool:
-    return isinstance(value, str) and value.startswith("wb-") and value[3:].isdigit()
+    return _has_prefix(value, "wb")
+
+
+def _is_new_nexus_id(value) -> bool:
+    return _has_prefix(value, *NEW_NEXUS_TYPES)
+
+
+def downstream_nexus(to: str) -> str:
+    """The nexus a flowpath drains into to drain into `to`: a flowpath's
+    inflow nexus (nex-N for wb-N), or `to` itself if it's a nexus."""
+    return "nex-" + to[3:] if _is_flowpath_id(to) else to
+
+
+def _nexus_kind(nexus: str) -> tuple[str, str]:
+    return NEXUS_KINDS[nexus.split("-", 1)[0]]
+
+
+# ---- Shape ----------------------------------------------------------------------
+
+
+def _check_location(patch: dict) -> None:
+    location = patch.get("location")
+    if not (
+        isinstance(location, list)
+        and len(location) == 2
+        and all(isinstance(v, (int, float)) for v in location)
+    ):
+        raise PatchError(f"location must be [lon, lat], not {location!r}")
 
 
 def _check_move_gage(patch: dict) -> None:
@@ -47,12 +112,25 @@ def _check_move_gage(patch: dict) -> None:
         raise PatchError(f"'to' must be a flowpath id like wb-123, not {patch.get('to')!r}")
 
 
+def _check_add_nexus(patch: dict) -> None:
+    id_ = patch.get("id")
+    if not _is_new_nexus_id(id_):
+        raise PatchError(f"'id' must be a nexus id like tnx-123 or cnx-123, not {id_!r}")
+    expected = NEW_NEXUS_TYPES[id_.split("-", 1)[0]]
+    if patch.get("type") != expected:
+        raise PatchError(f"{id_} must have type {expected!r}, not {patch.get('type')!r}")
+    _check_location(patch)
+
+
 def _check_set_downstream(patch: dict) -> None:
     if not _is_flowpath_id(patch.get("id")):
         raise PatchError(f"'id' must be a flowpath id like wb-123, not {patch.get('id')!r}")
     to = patch.get("to")
-    if to is not None and not _is_flowpath_id(to):
-        raise PatchError(f"'to' must be a flowpath id like wb-123 or null, not {to!r}")
+    if not (_is_flowpath_id(to) or _is_new_nexus_id(to)):
+        raise PatchError(
+            f"'to' must be a flowpath (wb-123) or a terminal/coastal nexus (tnx-123, "
+            f"cnx-123), not {to!r}"
+        )
     if to == patch["id"]:
         raise PatchError(f"{to} can't drain into itself")
 
@@ -60,6 +138,7 @@ def _check_set_downstream(patch: dict) -> None:
 # op -> shape check for one patch of that op
 CHECKS = {
     "move_gage": _check_move_gage,
+    "add_nexus": _check_add_nexus,
     "set_downstream": _check_set_downstream,
 }
 
@@ -118,10 +197,17 @@ def patches_for(hydrofabric: Path) -> list[dict]:
 # ---- Net effects --------------------------------------------------------------
 
 
-def connectivity_edits(patches: list[dict]) -> tuple[tuple[str, str | None], ...]:
-    """The set_downstream patches as ((flowpath, downstream flowpath), ...),
-    in order. Hashable, so it can key a cache of patched graphs."""
-    return tuple((p["id"], p.get("to")) for p in patches if p.get("op") == "set_downstream")
+def network_edits(patches: list[dict]) -> tuple[tuple, ...]:
+    """The patches that change the network, in order, as hashable tuples (so
+    they can key a cache of patched graphs): ("add_nexus", id) and
+    ("set_downstream", flowpath, to)."""
+    edits = []
+    for p in patches:
+        if p.get("op") == "add_nexus":
+            edits.append(("add_nexus", p["id"]))
+        elif p.get("op") == "set_downstream":
+            edits.append(("set_downstream", p["id"], p["to"]))
+    return tuple(edits)
 
 
 def gage_flowpaths(patches: list[dict]) -> dict[str, str]:
@@ -129,7 +215,12 @@ def gage_flowpaths(patches: list[dict]) -> dict[str, str]:
     return {p["gage"]: p["to"] for p in patches if p.get("op") == "move_gage"}
 
 
-# ---- Applying -----------------------------------------------------------------
+def _final_downstreams(patches: list[dict]) -> dict[str, str]:
+    """Flowpath -> what the patches finally make it drain into."""
+    return {p["id"]: p["to"] for p in patches if p.get("op") == "set_downstream"}
+
+
+# ---- The network graph ----------------------------------------------------------
 
 
 def _vertex(graph: ig.Graph, name: str):
@@ -139,73 +230,241 @@ def _vertex(graph: ig.Graph, name: str):
         return None
 
 
+def _add_vertex(graph: ig.Graph, name: str):
+    graph.add_vertex(name=name, cat=None)
+    return graph.vs[graph.vcount() - 1]
+
+
 def apply_connectivity(graph: ig.Graph, edits) -> ig.Graph:
-    """A copy of the network graph with each (flowpath, downstream) edit
-    applied in order: the flowpath's edge to its outlet nexus is replaced by
-    one to the downstream flowpath's inflow nexus (nex-N drains into wb-N),
-    which is created for a headwater that has none. A downstream of None makes
-    the flowpath terminal. Raises PatchError for unknown flowpaths, or an
-    edit that would make the network loop."""
+    """A copy of the network graph with network_edits applied in order.
+
+    Each set_downstream replaces the flowpath's edge to its outlet nexus with
+    one to the nexus it now drains into, creating that nexus if needed (a
+    headwater's inflow nexus, or an added terminal/coastal one draining into
+    wb-0). Nexuses nothing drains into any more are removed. Raises
+    PatchError for unknown features, or an edit that would make the network
+    loop."""
     graph = graph.copy()
-    for flowpath, downstream in edits:
+    added = {edit[1] for edit in edits if edit[0] == "add_nexus"}
+    vacated = set()  # nexuses that lost an inflow
+    for edit in edits:
+        if edit[0] != "set_downstream":
+            continue
+        _, flowpath, to = edit
         source = _vertex(graph, flowpath)
         if source is None:
             raise PatchError(f"{flowpath} is not in the network")
-        graph.delete_edges(graph.incident(source.index, mode="out"))
-        if downstream is None:
-            continue
+        out_edges = graph.incident(source.index, mode="out")
+        vacated.update(graph.vs[graph.es[e].target]["name"] for e in out_edges)
+        graph.delete_edges(out_edges)
 
-        target = _vertex(graph, downstream)
-        if target is None:
-            raise PatchError(f"{downstream} is not in the network")
-        nexus_name = "nex-" + downstream.removeprefix("wb-")
+        nexus_name = downstream_nexus(to)
         nexus = _vertex(graph, nexus_name)
         if nexus is None:
-            graph.add_vertex(name=nexus_name, cat=None)
-            nexus = graph.vs[graph.vcount() - 1]
+            if _is_flowpath_id(to):
+                target = _vertex(graph, to)
+                if target is None:
+                    raise PatchError(f"{to} is not in the network")
+            elif to in added:
+                target = _vertex(graph, OUTLET) or _add_vertex(graph, OUTLET)
+            else:
+                raise PatchError(f"{to} is not in the network")
+            nexus = _add_vertex(graph, nexus_name)
             graph.add_edge(nexus.index, target.index)
 
         if source.index in graph.subcomponent(nexus.index, mode="out"):
             raise PatchError(
-                f"connecting {flowpath} to {downstream} would make a loop: "
-                f"{downstream} drains into {flowpath}"
+                f"connecting {flowpath} to {to} would make a loop: {to} drains into {flowpath}"
             )
         graph.add_edge(source.index, nexus.index)
+
+    orphans = [
+        v.index
+        for name in vacated
+        if (v := _vertex(graph, name)) is not None and graph.indegree(v.index) == 0
+    ]
+    graph.delete_vertices(orphans)
     return graph
 
 
-def apply_patches_to_subset(gpkg: Path, patches: list[dict]) -> None:
-    """Write the patches' changes into a subset geopackage, in order.
+# ---- Subset geopackages ---------------------------------------------------------
 
-    move_gage: "flowpath-attributes".gage is cleared wherever it is the gage
-    and set on the `to` flowpath, if those flowpaths are in the subset.
 
-    set_downstream: already reflected in which features the subset has (the
-    graph decides that); its tables still carry the original toids.
-    """
-    moves = [p for p in patches if p.get("op") == "move_gage"]
-    if any(p.get("op") == "set_downstream" for p in patches):
-        logger.warning(
-            "Connectivity edits chose this subset's features, but its tables still "
-            "have the original toid values"
+def _point_blob(x: float, y: float, srs_id: int) -> bytes:
+    """A GeoPackage geometry blob for a point: little-endian header with no
+    envelope, then WKB."""
+    return b"GP\x00\x01" + struct.pack("<i", srs_id) + wkb_dumps(Point(x, y), byte_order=1)
+
+
+def _blob_first_point(blob: bytes) -> tuple[float, float]:
+    """The first vertex of a GeoPackage (multi)linestring blob."""
+    envelope_size = [0, 32, 48, 48, 64][(blob[3] & 14) >> 1]
+    geometry = wkb_loads(blob[8 + envelope_size :])
+    if geometry.geom_type == "MultiLineString":
+        geometry = geometry.geoms[0]
+    return geometry.coords[0][:2]
+
+
+def _ensure_nexus(con, src, nexus: str, to: str, added: dict, vpuid) -> None:
+    """Make sure the subset has `nexus`: copied from the source hydrofabric
+    with its spatial index and network rows if it's there, else created (a
+    headwater's inflow nexus at its first vertex, or an added one)."""
+    if con.execute("SELECT 1 FROM nexus WHERE id = ?", (nexus,)).fetchone():
+        return
+    row = src.execute("SELECT * FROM nexus WHERE id = ?", (nexus,)).fetchone()
+    if row:
+        placeholders = ",".join("?" * len(row))
+        con.execute(f"INSERT INTO nexus VALUES ({placeholders})", row)
+        for rtree in src.execute("SELECT * FROM rtree_nexus_geom WHERE id = ?", (row[0],)):
+            con.execute("INSERT INTO rtree_nexus_geom VALUES (?, ?, ?, ?, ?)", rtree)
+        for network in src.execute("SELECT * FROM network WHERE id = ?", (nexus,)):
+            placeholders = ",".join("?" * len(network))
+            con.execute(f"INSERT INTO network VALUES ({placeholders})", network)
+        return
+
+    srs_id = src.execute(
+        "SELECT srs_id FROM gpkg_geometry_columns WHERE table_name = 'nexus'"
+    ).fetchone()[0]
+    nexus_type = _nexus_kind(nexus)[0]
+    if _is_flowpath_id(to):
+        flowpath = src.execute("SELECT geom, vpuid FROM flowpaths WHERE id = ?", (to,)).fetchone()
+        if flowpath is None:
+            raise PatchError(f"{to} is not in the hydrofabric")
+        x, y = _blob_first_point(flowpath[0])
+        toid, vpuid = to, flowpath[1]
+    else:
+        patch = added.get(nexus)
+        if patch is None:
+            raise PatchError(f"{nexus} is not in the hydrofabric")
+        to_srs = pyproj.Transformer.from_crs(4326, srs_id, always_xy=True)
+        x, y = to_srs.transform(*patch["location"])
+        toid = OUTLET
+
+    cursor = con.execute(
+        "INSERT INTO nexus (geom, id, toid, type, vpuid, poi_id) VALUES (?, ?, ?, ?, ?, NULL)",
+        (_point_blob(x, y, srs_id), nexus, toid, nexus_type, vpuid),
+    )
+    con.execute(
+        "INSERT INTO rtree_nexus_geom VALUES (?, ?, ?, ?, ?)", (cursor.lastrowid, x, x, y, y)
+    )
+    con.execute(
+        "INSERT INTO network (id, toid, type, vpuid, topo) VALUES (?, ?, ?, ?, 'fl-nex')",
+        (nexus, toid, nexus_type, vpuid),
+    )
+
+
+def _remove_nexus(con, nexus: str) -> None:
+    for (fid,) in con.execute("SELECT fid FROM nexus WHERE id = ?", (nexus,)).fetchall():
+        con.execute("DELETE FROM rtree_nexus_geom WHERE id = ?", (fid,))
+    con.execute("DELETE FROM nexus WHERE id = ?", (nexus,))
+    con.execute("DELETE FROM network WHERE id = ?", (nexus,))
+
+
+def _tables(con) -> set[str]:
+    return {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+
+
+def _apply_connectivity_to_subset(con, src, patches: list[dict]) -> None:
+    """Point each reconnected flowpath in the subset at its new nexus in every
+    table that records it, then drop nexuses nothing in the subset drains
+    into any more."""
+    added = {p["id"]: p for p in patches if p.get("op") == "add_nexus"}
+    tables = _tables(con)
+    vacated = set()
+    for flowpath, to in _final_downstreams(patches).items():
+        row = con.execute(
+            "SELECT toid, divide_id, vpuid FROM flowpaths WHERE id = ?", (flowpath,)
+        ).fetchone()
+        if row is None:
+            continue  # not in this subset
+        old, divide_id, vpuid = row
+        nexus = downstream_nexus(to)
+        if old == nexus:
+            continue
+        _ensure_nexus(con, src, nexus, to, added, vpuid)
+        nexus_type, row_type = _nexus_kind(nexus)
+
+        con.execute("UPDATE flowpaths SET toid = ? WHERE id = ?", (nexus, flowpath))
+        con.execute(
+            "UPDATE network SET toid = ?, type = ? WHERE id = ?", (nexus, nexus_type, flowpath)
         )
-    if not moves:
+        con.execute(
+            "UPDATE divides SET toid = ?, type = ? WHERE divide_id = ?",
+            (nexus, row_type, divide_id),
+        )
+        for table in FLOWPATH_ATTRIBUTE_TABLES:
+            if table not in tables:
+                continue
+            con.execute(
+                f'UPDATE "{table}" SET "to" = ?, toid = ? WHERE id = ?', (nexus, nexus, flowpath)
+            )
+            for column in ("gage_nex_id", "waterbody_nex_id"):
+                con.execute(
+                    f'UPDATE "{table}" SET {column} = ? '
+                    f"WHERE id = ? AND {column} IS NOT NULL AND {column} != ''",
+                    (nexus, flowpath),
+                )
+        for table in ("pois", "hydrolocations"):
+            if table in tables:
+                con.execute(f"UPDATE {table} SET nex_id = ? WHERE id = ?", (nexus, flowpath))
+        if old:
+            vacated.add(old)
+
+    for nexus in vacated:
+        drains_in = con.execute(
+            "SELECT 1 FROM flowpaths WHERE toid = ? UNION ALL "
+            "SELECT 1 FROM divides WHERE toid = ? LIMIT 1",
+            (nexus, nexus),
+        ).fetchone()
+        if not drains_in:
+            _remove_nexus(con, nexus)
+
+
+def _apply_gage_moves_to_subset(con, patches: list[dict]) -> None:
+    """Move each gage, with its gage_nex_id (the flowpath's toid)."""
+    tables = _tables(con)
+    for patch in patches:
+        if patch.get("op") != "move_gage":
+            continue
+        for table in FLOWPATH_ATTRIBUTE_TABLES:
+            if table not in tables:
+                continue
+            con.execute(
+                f'UPDATE "{table}" SET gage = NULL, gage_nex_id = NULL WHERE gage = ?',
+                (patch["gage"],),
+            )
+            con.execute(
+                f'UPDATE "{table}" SET gage = ?, gage_nex_id = toid WHERE id = ?',
+                (patch["gage"], patch["to"]),
+            )
+
+
+def apply_patches_to_subset(gpkg: Path, patches: list[dict], hydrofabric: Path) -> None:
+    """Write the patches' changes into a subset geopackage taken from
+    `hydrofabric`. Run it before the subset's spatial index triggers are
+    added (they need SpatiaLite); the R-tree rows are written here."""
+    if not patches:
         return
     con = sqlite3.connect(gpkg)
+    src = sqlite3.connect(f"file:{hydrofabric}?mode=ro", uri=True)
     try:
         with con:
-            for patch in moves:
-                con.execute(
-                    'UPDATE "flowpath-attributes" SET gage = NULL WHERE gage = ?',
-                    (patch["gage"],),
+            if _final_downstreams(patches):
+                _apply_connectivity_to_subset(con, src, patches)
+                logger.warning(
+                    "Hydrofabric connectivity was edited: hydroseq, mainstem, order, drainage "
+                    "areas and ds_id are not recalculated, so they may be wrong in %s. "
+                    "Simulations don't use them.",
+                    gpkg,
                 )
-                con.execute(
-                    'UPDATE "flowpath-attributes" SET gage = ? WHERE id = ?',
-                    (patch["gage"], patch["to"]),
-                )
+            _apply_gage_moves_to_subset(con, patches)
     finally:
+        src.close()
         con.close()
-    logger.info("Applied %d gage edit(s) to %s", len(moves), gpkg)
+    logger.info("Applied %d hydrofabric edit(s) to %s", len(patches), gpkg)
+
+
+# ---- Checks when saving -----------------------------------------------------------
 
 
 def check_gage_moves(hydrofabric: Path, patches: list[dict]) -> None:
@@ -234,21 +493,68 @@ def check_gage_moves(hydrofabric: Path, patches: list[dict]) -> None:
         con.close()
 
 
+@cache
+def _max_nexus_numbers(hydrofabric: Path) -> dict[str, int]:
+    con = sqlite3.connect(f"file:{hydrofabric}?mode=ro", uri=True)
+    try:
+        return {
+            prefix: con.execute(
+                f"SELECT MAX(CAST(substr(id, {len(prefix) + 2}) AS INTEGER)) FROM nexus "
+                f"WHERE id LIKE '{prefix}-%'"
+            ).fetchone()[0]
+            or 0
+            for prefix in NEW_NEXUS_TYPES
+        }
+    finally:
+        con.close()
+
+
+def next_nexus_ids(hydrofabric: Path, patches: list[dict]) -> dict[str, str]:
+    """The next unused id for each type of nexus add_nexus can create, after
+    those in the hydrofabric and the patches: {"terminal": "tnx-N", ...}."""
+    highest = dict(_max_nexus_numbers(Path(hydrofabric)))
+    for patch in patches:
+        if patch.get("op") == "add_nexus":
+            prefix, number = patch["id"].split("-", 1)
+            highest[prefix] = max(highest[prefix], int(number))
+    return {kind: f"{prefix}-{highest[prefix] + 1}" for prefix, kind in NEW_NEXUS_TYPES.items()}
+
+
+def check_new_nexuses(hydrofabric: Path, patches: list[dict]) -> None:
+    """Each added nexus has an id nothing else has."""
+    seen = set()
+    con = sqlite3.connect(f"file:{hydrofabric}?mode=ro", uri=True)
+    try:
+        for i, patch in enumerate(patches, 1):
+            if patch.get("op") != "add_nexus":
+                continue
+            id_ = patch["id"]
+            if id_ in seen or con.execute("SELECT 1 FROM nexus WHERE id = ?", (id_,)).fetchone():
+                raise PatchError(f"patch {i} (add_nexus): {id_} already exists")
+            seen.add(id_)
+    finally:
+        con.close()
+
+
 # ---- Hydrofabric updates ------------------------------------------------------
 
 
 def _edit_snapshot(gpkg: Path, patches: list[dict]) -> dict[str, object]:
     """What the hydrofabric says about everything the patches refer to: each
-    flowpath's (toid, gage), or None if it's missing, and the flowpaths each
-    gage is on."""
-    flowpaths, gages = set(), set()
+    flowpath's (toid, gage), each nexus's toid (None if missing), and the
+    flowpaths each gage is on."""
+    flowpaths, nexuses, gages = set(), set(), set()
     for patch in patches:
         if patch.get("op") == "move_gage":
             gages.add(patch["gage"])
             flowpaths.update({patch.get("from"), patch["to"]})
+        elif patch.get("op") == "add_nexus":
+            nexuses.add(patch["id"])  # new: should still not exist
         elif patch.get("op") == "set_downstream":
-            flowpaths.update({patch["id"], patch.get("from"), patch.get("to")})
+            for id_ in (patch["id"], patch.get("from"), patch.get("to")):
+                (flowpaths if _is_flowpath_id(id_) else nexuses).add(id_)
     flowpaths.discard(None)
+    nexuses.discard(None)
 
     snapshot: dict[str, object] = {}
     con = sqlite3.connect(f"file:{gpkg}?mode=ro", uri=True)
@@ -259,6 +565,9 @@ def _edit_snapshot(gpkg: Path, patches: list[dict]) -> dict[str, object]:
                 'SELECT gage FROM "flowpath-attributes" WHERE id = ?', (flowpath,)
             ).fetchone()
             snapshot[flowpath] = row and (row[0], gage[0] if gage else None)
+        for nexus in sorted(nexuses):
+            row = con.execute("SELECT toid FROM nexus WHERE id = ?", (nexus,)).fetchone()
+            snapshot[nexus] = row and row[0]
         for gage in sorted(gages):
             rows = con.execute(
                 'SELECT id FROM "flowpath-attributes" WHERE gage = ? ORDER BY id', (gage,)
@@ -271,9 +580,9 @@ def _edit_snapshot(gpkg: Path, patches: list[dict]) -> dict[str, object]:
 
 def changed_edit_ids(old_gpkg: Path, new_gpkg: Path, patches: list[dict]) -> list[str]:
     """How a new version of the hydrofabric differs from the old one on the
-    flowpaths and gages the patches refer to, one line per difference. Empty
-    if the patches mean the same thing on both (or there are none). If the old
-    one can't be read (e.g. it's corrupt), says so, as nothing can be checked."""
+    features the patches refer to, one line per difference. Empty if the
+    patches mean the same thing on both (or there are none). If the old one
+    can't be read (e.g. it's corrupt), says so, as nothing can be checked."""
     if not patches:
         return []
     try:
@@ -287,6 +596,8 @@ def changed_edit_ids(old_gpkg: Path, new_gpkg: Path, patches: list[dict]) -> lis
             return "missing"
         if key.startswith("gage "):
             return "on " + (", ".join(value) or "no flowpath")
+        if isinstance(value, str):
+            return f"toid {value}"
         toid, gage = value
         return f"toid {toid}" + (f", gage {gage}" if gage else "")
 

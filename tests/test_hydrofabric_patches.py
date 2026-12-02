@@ -3,65 +3,163 @@ that subsetting uses and to subset geopackages, never to the source."""
 
 import shutil
 import sqlite3
+import struct
 from datetime import datetime
 
+import pyproj
 import pytest
 from data_processing.file_paths import FilePaths
 from data_processing.gpkg_utils import get_cat_from_gage_id
-from data_processing.graph_utils import get_upstream_ids
+from data_processing.graph_utils import get_network_graph, get_upstream_ids
 from data_processing.hydrofabric_patches import (
     PatchError,
     apply_patches_to_subset,
     archive_patch_log,
     changed_edit_ids,
     check_gage_moves,
+    check_new_nexuses,
     load_patch_log,
+    next_nexus_ids,
     patches_for,
     validate_patches,
     write_patch_log,
 )
+from shapely.geometry import LineString
+from shapely.wkb import dumps as wkb_dumps
+from shapely.wkb import loads as wkb_loads
 
-# Two networks; nex-N drains into wb-N.
-#   wb-1, wb-2 -> nex-3 -> wb-3 -> nex-5 -> wb-5 -> nex-0 (terminal)
+# Two networks; nex-N drains into wb-N, terminal nexuses into wb-0.
+#   wb-1, wb-2 -> nex-3 -> wb-3 -> nex-5 -> wb-5 -> tnx-1000000001
 #   wb-4 ---------------------------^
-#   wb-7 -> nex-8 -> wb-8 -> nex-0
+#   wb-7 -> nex-8 -> wb-8 -> tnx-1000000002
 # wb-1/2/4/7 are headwaters, with no nexus of their own.
-NETWORK = [
-    ("wb-1", "nex-3", "cat-1"),
-    ("wb-2", "nex-3", "cat-2"),
-    ("nex-3", "wb-3", None),
-    ("wb-3", "nex-5", "cat-3"),
-    ("wb-4", "nex-5", "cat-4"),
-    ("nex-5", "wb-5", None),
-    ("wb-5", "nex-0", "cat-5"),
-    ("wb-7", "nex-8", "cat-7"),
-    ("nex-8", "wb-8", None),
-    ("wb-8", "nex-0", "cat-8"),
-]
+TNX5, TNX8 = "tnx-1000000001", "tnx-1000000002"
+FLOWPATHS = {"wb-1": "nex-3", "wb-2": "nex-3", "wb-3": "nex-5", "wb-4": "nex-5"}
+FLOWPATHS |= {"wb-5": TNX5, "wb-7": "nex-8", "wb-8": TNX8}
+NEXUSES = {"nex-3": "wb-3", "nex-5": "wb-5", "nex-8": "wb-8", TNX5: "wb-0", TNX8: "wb-0"}
 GAGES = {"wb-1": "10154200", "wb-3": "01646500"}
+SRS = 5070
+
+
+def type_of(nexus):
+    return {"nex": "nexus", "tnx": "terminal"}[nexus[:3]]
+
+
+def blob(geometry):
+    return b"GP\x00\x01" + struct.pack("<i", SRS) + wkb_dumps(geometry, byte_order=1)
+
+
+def flowpath_line(id_):
+    """wb-N runs east from (1000 N, 0)."""
+    x = int(id_[3:]) * 1000
+    return LineString([(x, 0), (x + 500, 0)])
 
 
 @pytest.fixture
 def hydrofabric(tmp_path):
-    """A stand-in hydrofabric with just the tables and columns used, and the
+    """A stand-in hydrofabric with the tables and columns edits touch, and the
     path its network graph is cached at."""
     path = tmp_path / "hf.gpkg"
     con = sqlite3.connect(path)
     with con:
-        con.execute("CREATE TABLE network (id TEXT, toid TEXT, divide_id TEXT)")
-        con.executemany("INSERT INTO network VALUES (?, ?, ?)", NETWORK)
-        con.execute("CREATE TABLE flowpaths (id TEXT, toid TEXT)")
-        con.executemany(
-            "INSERT INTO flowpaths VALUES (?, ?)",
-            [row[:2] for row in NETWORK if row[0].startswith("wb-")],
-        )
-        con.execute('CREATE TABLE "flowpath-attributes" (id TEXT, gage TEXT)')
-        con.executemany(
-            'INSERT INTO "flowpath-attributes" VALUES (?, ?)',
-            [(row[0], GAGES.get(row[0])) for row in NETWORK if row[0].startswith("wb-")],
-        )
+        con.executescript("""
+            CREATE TABLE gpkg_geometry_columns (table_name TEXT, srs_id INTEGER);
+            INSERT INTO gpkg_geometry_columns VALUES ('nexus', 5070);
+            CREATE TABLE flowpaths (fid INTEGER PRIMARY KEY, geom BLOB, id TEXT, toid TEXT,
+                divide_id TEXT, vpuid TEXT);
+            CREATE TABLE divides (fid INTEGER PRIMARY KEY, divide_id TEXT, toid TEXT, type TEXT,
+                id TEXT);
+            CREATE TABLE network (fid INTEGER PRIMARY KEY, id TEXT, toid TEXT, divide_id TEXT,
+                type TEXT, vpuid TEXT, topo TEXT);
+            CREATE TABLE nexus (fid INTEGER PRIMARY KEY, geom BLOB, id TEXT, toid TEXT,
+                type TEXT, vpuid TEXT, poi_id INTEGER);
+            CREATE VIRTUAL TABLE rtree_nexus_geom USING rtree(id, minx, maxx, miny, maxy);
+            CREATE TABLE "flowpath-attributes" (id TEXT, "to" TEXT, toid TEXT, gage TEXT,
+                gage_nex_id TEXT, waterbody_nex_id TEXT);
+            CREATE TABLE "flowpath-attributes-ml" (id TEXT, "to" TEXT, toid TEXT, gage TEXT,
+                gage_nex_id TEXT, waterbody_nex_id TEXT);
+            CREATE TABLE pois (poi_id INTEGER, id TEXT, nex_id TEXT);
+            CREATE TABLE hydrolocations (id TEXT, nex_id TEXT, hl_uri TEXT);
+        """)
+        for id_, toid in FLOWPATHS.items():
+            cat = "cat-" + id_[3:]
+            row_type = type_of(toid)
+            con.execute(
+                "INSERT INTO flowpaths (geom, id, toid, divide_id, vpuid) VALUES (?, ?, ?, ?, '16')",
+                (blob(flowpath_line(id_)), id_, toid, cat),
+            )
+            con.execute(
+                "INSERT INTO divides (divide_id, toid, type, id) VALUES (?, ?, ?, ?)",
+                (cat, toid, "network" if row_type == "nexus" else row_type, id_),
+            )
+            con.execute(
+                "INSERT INTO network (id, toid, divide_id, type, vpuid, topo) "
+                "VALUES (?, ?, ?, ?, '16', 'fl-nex')",
+                (id_, toid, cat, row_type),
+            )
+            gage = GAGES.get(id_)
+            for table in ("flowpath-attributes", "flowpath-attributes-ml"):
+                con.execute(
+                    f'INSERT INTO "{table}" VALUES (?, ?, ?, ?, ?, ?)',
+                    (
+                        id_,
+                        toid,
+                        toid,
+                        gage,
+                        toid if gage else None,
+                        toid if id_ == "wb-4" else None,
+                    ),
+                )
+        for i, (id_, toid) in enumerate(NEXUSES.items(), 1):
+            x = int(toid[3:]) * 1000
+            con.execute(
+                "INSERT INTO nexus VALUES (?, ?, ?, ?, ?, '16', NULL)",
+                (i, blob(LineString([(x, 0), (x, 1)]).centroid), id_, toid, type_of(id_)),
+            )
+            con.execute("INSERT INTO rtree_nexus_geom VALUES (?, ?, ?, 0, 0)", (i, x, x))
+            con.execute(
+                "INSERT INTO network (id, toid, type, vpuid, topo) VALUES (?, ?, ?, '16', 'fl-nex')",
+                (id_, toid, type_of(id_)),
+            )
+        con.execute("INSERT INTO pois VALUES (1, 'wb-3', 'nex-5')")
+        con.execute("INSERT INTO hydrolocations VALUES ('wb-1', 'nex-3', 'gages-10154200')")
     con.close()
     return path, tmp_path / "graph.gpickle"
+
+
+@pytest.fixture
+def subset_of(hydrofabric, tmp_path):
+    """Make a 'subset' of the stand-in hydrofabric (all of it, less any
+    flowpaths named) with the patches applied, and query it."""
+
+    def make(patches, without=()):
+        path = tmp_path / "subset.gpkg"
+        shutil.copy(hydrofabric[0], path)
+        con = sqlite3.connect(path)
+        with con:
+            for id_ in without:
+                con.execute("DELETE FROM flowpaths WHERE id = ?", (id_,))
+        con.close()
+        apply_patches_to_subset(path, patches, hydrofabric[0])
+        return Query(path)
+
+    return make
+
+
+class Query:
+    def __init__(self, path):
+        self.path = path
+
+    def __call__(self, sql, *args):
+        con = sqlite3.connect(self.path)
+        try:
+            return con.execute(sql, args).fetchall()
+        finally:
+            con.close()
+
+    def one(self, sql, *args):
+        rows = self(sql, *args)
+        return rows[0] if len(rows) == 1 and len(rows[0]) > 1 else rows[0][0] if rows else None
 
 
 def upstream_wbs(hydrofabric, cat, patches, include_outlet=False):
@@ -69,20 +167,17 @@ def upstream_wbs(hydrofabric, cat, patches, include_outlet=False):
     return sorted(n for n in names if n.startswith("wb-"))
 
 
-def downstream(id_, to):
-    return {"op": "set_downstream", "id": id_, "from": None, "to": to}
+def downstream(id_, to, from_=None):
+    return {"op": "set_downstream", "id": id_, "from": from_, "to": to}
+
+
+def add_nexus(id_, location=(-111.75, 41.75)):
+    kind = {"tnx": "terminal", "cnx": "coastal"}[id_[:3]]
+    return {"op": "add_nexus", "id": id_, "type": kind, "location": list(location)}
 
 
 def move(gage, to, from_=None):
     return {"op": "move_gage", "gage": gage, "from": from_, "to": to, "location": [0, 0]}
-
-
-def gages(path):
-    con = sqlite3.connect(path)
-    try:
-        return dict(con.execute('SELECT id, gage FROM "flowpath-attributes"').fetchall())
-    finally:
-        con.close()
 
 
 # ---- Connectivity, through the graph -------------------------------------------
@@ -112,9 +207,12 @@ def test_nexus_subset_follows_the_new_outlet(hydrofabric):
     assert upstream_wbs(hydrofabric, "cat-2", patches, include_outlet=True) == ["wb-2", "wb-7"]
 
 
-def test_terminal_edit_cuts_the_flowpath_off(hydrofabric):
-    patches = [downstream("wb-3", None)]
+def test_flowpath_drained_into_an_added_terminal_nexus(hydrofabric):
+    patches = [add_nexus("tnx-1000000003"), downstream("wb-3", "tnx-1000000003")]
     assert upstream_wbs(hydrofabric, "cat-5", patches) == ["wb-4", "wb-5"]
+    graph = get_network_graph(*hydrofabric, patches)
+    outlet = graph.vs[graph.subcomponent(graph.vs.find("wb-3").index, mode="out")[1]]
+    assert outlet["name"] == "tnx-1000000003"
 
 
 def test_edits_apply_in_order(hydrofabric):
@@ -123,14 +221,132 @@ def test_edits_apply_in_order(hydrofabric):
     assert "wb-2" in upstream_wbs(hydrofabric, "cat-5", patches)
 
 
+def test_nexus_nothing_drains_into_is_removed_from_the_graph(hydrofabric):
+    patches = [downstream("wb-1", "wb-8"), downstream("wb-2", "wb-8")]
+    names = set(get_network_graph(*hydrofabric, patches).vs["name"])
+    assert "nex-3" not in names
+    assert "nex-5" in names  # wb-4 still drains into it
+
+
+def test_unconnected_added_nexus_isnt_in_the_graph(hydrofabric):
+    patches = [add_nexus("tnx-1000000003"), downstream("wb-2", "wb-8")]
+    assert "tnx-1000000003" not in get_network_graph(*hydrofabric, patches).vs["name"]
+
+
 def test_edit_making_a_loop_is_rejected(hydrofabric):
     with pytest.raises(PatchError, match="loop"):
         upstream_wbs(hydrofabric, "cat-5", [downstream("wb-5", "wb-1")])
 
 
-def test_edit_on_unknown_flowpath_is_rejected(hydrofabric):
+def test_edit_on_unknown_features_is_rejected(hydrofabric):
     with pytest.raises(PatchError, match="wb-99 is not in the network"):
         upstream_wbs(hydrofabric, "cat-5", [downstream("wb-1", "wb-99")])
+    with pytest.raises(PatchError, match="tnx-5 is not in the network"):
+        upstream_wbs(hydrofabric, "cat-5", [downstream("wb-1", "tnx-5")])
+
+
+# ---- Connectivity, in subset tables -----------------------------------------------
+
+
+def test_reconnection_updates_every_table_recording_the_toid(subset_of):
+    q = subset_of([downstream("wb-2", "wb-8")])
+    assert q.one("SELECT toid FROM flowpaths WHERE id = 'wb-2'") == "nex-8"
+    assert q.one("SELECT toid, type FROM network WHERE id = 'wb-2'") == ("nex-8", "nexus")
+    assert q.one("SELECT toid, type FROM divides WHERE divide_id = 'cat-2'") == ("nex-8", "network")
+    for table in ("flowpath-attributes", "flowpath-attributes-ml"):
+        assert q.one(f'SELECT "to", toid FROM "{table}" WHERE id = \'wb-2\'') == ("nex-8", "nex-8")
+    # nex-3 still has wb-1 draining into it.
+    assert q.one("SELECT count(*) FROM nexus WHERE id = 'nex-3'") == 1
+
+
+def test_references_to_the_outlet_follow_it(subset_of):
+    q = subset_of(
+        [downstream("wb-1", "wb-8"), downstream("wb-3", "wb-7"), downstream("wb-4", "wb-8")]
+    )
+    assert q.one("SELECT gage_nex_id FROM \"flowpath-attributes\" WHERE id = 'wb-1'") == "nex-8"
+    assert q.one("SELECT gage_nex_id FROM \"flowpath-attributes-ml\" WHERE id = 'wb-3'") == "nex-7"
+    assert (
+        q.one("SELECT waterbody_nex_id FROM \"flowpath-attributes\" WHERE id = 'wb-4'") == "nex-8"
+    )
+    assert q.one("SELECT nex_id FROM hydrolocations WHERE id = 'wb-1'") == "nex-8"
+    assert q.one("SELECT nex_id FROM pois WHERE id = 'wb-3'") == "nex-7"
+    # Unset references stay unset.
+    assert q.one("SELECT gage_nex_id FROM \"flowpath-attributes\" WHERE id = 'wb-4'") is None
+
+
+def test_connecting_into_a_headwater_adds_its_nexus_at_the_first_vertex(subset_of):
+    q = subset_of([downstream("wb-4", "wb-7")])
+    fid, geom, toid, kind, vpuid, poi = q.one(
+        "SELECT fid, geom, toid, type, vpuid, poi_id FROM nexus WHERE id = 'nex-7'"
+    )
+    assert (toid, kind, vpuid, poi) == ("wb-7", "nexus", "16", None)
+    assert wkb_loads(geom[8:]).coords[0] == (7000, 0)
+    assert q("SELECT minx, maxx, miny, maxy FROM rtree_nexus_geom WHERE id = ?", fid) == [
+        (7000, 7000, 0, 0)
+    ]
+    assert q.one("SELECT toid, type, topo FROM network WHERE id = 'nex-7'") == (
+        "wb-7",
+        "nexus",
+        "fl-nex",
+    )
+
+
+def test_nexus_nothing_drains_into_is_removed(subset_of):
+    q = subset_of([downstream("wb-1", "wb-8"), downstream("wb-2", "wb-8")])
+    assert q("SELECT * FROM nexus WHERE id = 'nex-3'") == []
+    assert q("SELECT * FROM network WHERE id = 'nex-3'") == []
+    assert q("SELECT count(*) FROM rtree_nexus_geom") == [(len(NEXUSES) - 1,)]
+
+
+def test_reconnecting_into_an_existing_nexus_outside_the_subset_copies_it(hydrofabric):
+    # A subset without wb-8's network has no nex-8 to point at.
+    path = hydrofabric[0].parent / "partial.gpkg"
+    shutil.copy(hydrofabric[0], path)
+    q = Query(path)
+    con = sqlite3.connect(path)
+    with con:
+        con.execute("DELETE FROM nexus WHERE id = 'nex-8'")
+        con.execute("DELETE FROM rtree_nexus_geom WHERE id = 3")
+        con.execute("DELETE FROM network WHERE id = 'nex-8'")
+    con.close()
+    apply_patches_to_subset(path, [downstream("wb-2", "wb-8")], hydrofabric[0])
+    assert q.one("SELECT fid, toid FROM nexus WHERE id = 'nex-8'") == (3, "wb-8")
+    assert q("SELECT id FROM rtree_nexus_geom WHERE id = 3") == [(3,)]
+    assert q.one("SELECT toid FROM network WHERE id = 'nex-8'") == "wb-8"
+
+
+def test_flowpath_drained_into_an_added_terminal_nexus_becomes_terminal(subset_of):
+    q = subset_of([add_nexus("tnx-1000000003", (-96, 40)), downstream("wb-3", "tnx-1000000003")])
+    geom, toid, kind = q.one("SELECT geom, toid, type FROM nexus WHERE id = 'tnx-1000000003'")
+    assert (toid, kind) == ("wb-0", "terminal")
+    expected = pyproj.Transformer.from_crs(4326, SRS, always_xy=True).transform(-96, 40)
+    assert wkb_loads(geom[8:]).coords[0] == pytest.approx(expected)
+    assert q.one("SELECT type FROM network WHERE id = 'wb-3'") == "terminal"
+    assert q.one("SELECT type FROM divides WHERE divide_id = 'cat-3'") == "terminal"
+
+
+def test_added_coastal_nexus(subset_of):
+    q = subset_of([add_nexus("cnx-77"), downstream("wb-3", "cnx-77")])
+    assert q.one("SELECT toid, type FROM nexus WHERE id = 'cnx-77'") == ("wb-0", "coastal")
+    assert q.one("SELECT type FROM divides WHERE divide_id = 'cat-3'") == "coastal"
+    assert q.one("SELECT type FROM network WHERE id = 'wb-3'") == "coastal"
+
+
+def test_terminal_flowpath_reconnected_joins_the_network(subset_of):
+    q = subset_of([downstream("wb-5", "wb-7")])
+    assert q.one("SELECT type FROM divides WHERE divide_id = 'cat-5'") == "network"
+    assert q.one("SELECT type FROM network WHERE id = 'wb-5'") == "nexus"
+    assert q(f"SELECT * FROM nexus WHERE id = '{TNX5}'") == []
+
+
+def test_unconnected_added_nexus_is_discarded(subset_of):
+    q = subset_of([add_nexus("tnx-1000000003"), downstream("wb-2", "wb-8")])
+    assert q("SELECT * FROM nexus WHERE id = 'tnx-1000000003'") == []
+
+
+def test_reconnection_outside_the_subset_is_skipped(subset_of):
+    q = subset_of([downstream("wb-2", "wb-8")], without=["wb-2"])
+    assert q("SELECT * FROM network WHERE id = 'wb-2' AND toid = 'nex-8'") == []
 
 
 # ---- Gages ----------------------------------------------------------------------
@@ -142,24 +358,27 @@ def test_moved_gage_resolves_to_its_new_catchment(hydrofabric):
     assert get_cat_from_gage_id("10154200", gpkg, patches=[move("10154200", "wb-2")]) == "cat-2"
 
 
-def test_gage_moves_are_written_into_a_subset(hydrofabric):
-    gpkg, _ = hydrofabric
-    apply_patches_to_subset(gpkg, [move("10154200", "wb-2"), move("10154200", "wb-4")])
-    assert gages(gpkg) == {
-        "wb-1": None,
-        "wb-2": None,
-        "wb-3": "01646500",
-        "wb-4": "10154200",
-        "wb-5": None,
-        "wb-7": None,
-        "wb-8": None,
-    }
+def test_gage_moves_with_its_nexus(subset_of):
+    q = subset_of([move("10154200", "wb-2"), move("10154200", "wb-4")])
+    for table in ("flowpath-attributes", "flowpath-attributes-ml"):
+        assert q(f'SELECT id, gage, gage_nex_id FROM "{table}" WHERE gage IS NOT NULL') == [
+            ("wb-3", "01646500", "nex-5"),
+            ("wb-4", "10154200", "nex-5"),
+        ]
+        assert q.one(f"SELECT gage_nex_id FROM \"{table}\" WHERE id = 'wb-1'") is None
 
 
-def test_gage_move_into_a_subset_without_the_target_just_clears_it(hydrofabric):
-    gpkg, _ = hydrofabric
-    apply_patches_to_subset(gpkg, [move("10154200", "wb-999")])
-    assert gages(gpkg)["wb-1"] is None
+def test_gage_on_a_reconnected_flowpath_gets_the_new_nexus(subset_of):
+    q = subset_of([move("10154200", "wb-2"), downstream("wb-2", "wb-8")])
+    assert q.one("SELECT gage, gage_nex_id FROM \"flowpath-attributes\" WHERE id = 'wb-2'") == (
+        "10154200",
+        "nex-8",
+    )
+
+
+def test_gage_move_into_a_subset_without_the_target_just_clears_it(subset_of):
+    q = subset_of([move("10154200", "wb-999")])
+    assert q.one("SELECT gage FROM \"flowpath-attributes\" WHERE id = 'wb-1'") is None
 
 
 def test_gage_moves_are_checked_against_the_source(hydrofabric):
@@ -176,6 +395,25 @@ def test_gage_moves_are_checked_against_the_source(hydrofabric):
         check_gage_moves(gpkg, [move("10154200", "wb-2"), move("01646500", "wb-2")])
 
 
+# ---- New nexus ids ----------------------------------------------------------------
+
+
+def test_next_nexus_ids_follow_the_hydrofabric_and_patches(hydrofabric):
+    gpkg, _ = hydrofabric
+    assert next_nexus_ids(gpkg, []) == {"terminal": "tnx-1000000003", "coastal": "cnx-1"}
+    patches = [add_nexus("tnx-1000000003"), add_nexus("cnx-1")]
+    assert next_nexus_ids(gpkg, patches) == {"terminal": "tnx-1000000004", "coastal": "cnx-2"}
+
+
+def test_added_nexus_ids_must_be_new(hydrofabric):
+    gpkg, _ = hydrofabric
+    check_new_nexuses(gpkg, [add_nexus("tnx-1000000003")])
+    with pytest.raises(PatchError, match=f"{TNX5} already exists"):
+        check_new_nexuses(gpkg, [add_nexus(TNX5)])
+    with pytest.raises(PatchError, match="patch 2 .*cnx-1 already exists"):
+        check_new_nexuses(gpkg, [add_nexus("cnx-1"), add_nexus("cnx-1")])
+
+
 # ---- Shape, log -----------------------------------------------------------------
 
 
@@ -187,6 +425,11 @@ def test_gage_moves_are_checked_against_the_source(hydrofabric):
         (move("10154200", "cat-2"), "flowpath id"),
         (downstream("wb-1", "wb-1"), "itself"),
         (downstream("nex-3", "wb-1"), "flowpath id"),
+        (downstream("wb-1", None), "terminal/coastal nexus"),
+        (downstream("wb-1", "nex-8"), "terminal/coastal nexus"),
+        (add_nexus("tnx-5") | {"id": "nex-3"}, "tnx-123 or cnx-123"),
+        (add_nexus("tnx-5") | {"type": "coastal"}, "must have type 'terminal'"),
+        (add_nexus("tnx-5") | {"location": [1]}, r"\[lon, lat\]"),
     ],
 )
 def test_malformed_patches_are_rejected(patch, message):
@@ -197,7 +440,7 @@ def test_malformed_patches_are_rejected(patch, message):
 def test_patch_log_round_trips(tmp_path):
     log = tmp_path / "patches.json"
     assert load_patch_log(log) == []
-    write_patch_log([move("1", "wb-2"), downstream("wb-1", None)], log)
+    write_patch_log([move("1", "wb-2"), downstream("wb-1", "wb-3")], log)
     assert [p["op"] for p in load_patch_log(log)] == ["move_gage", "set_downstream"]
     assert list(tmp_path.iterdir()) == [log]
 
@@ -260,6 +503,16 @@ def test_moved_gage_is_reported(hydrofabric, new_version):
     assert changed_edit_ids(hydrofabric[0], new_version[0], EDITS) == [
         "wb-1: toid nex-3, gage 10154200 -> toid nex-3",
         "gage 10154200: on wb-1 -> on no flowpath",
+    ]
+
+
+def test_added_nexus_id_taken_by_the_new_version_is_reported(hydrofabric, new_version):
+    new_version[1](
+        "INSERT INTO nexus (id, toid, type) VALUES ('tnx-1000000003', 'wb-0', 'terminal')"
+    )
+    edits = [add_nexus("tnx-1000000003"), downstream("wb-3", "tnx-1000000003")]
+    assert changed_edit_ids(hydrofabric[0], new_version[0], edits) == [
+        "tnx-1000000003: missing -> toid wb-0"
     ]
 
 

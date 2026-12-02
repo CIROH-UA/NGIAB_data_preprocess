@@ -6,7 +6,7 @@ from typing import List, Optional, Set, Union
 
 import igraph as ig
 from data_processing.file_paths import FilePaths
-from data_processing.hydrofabric_patches import apply_connectivity, connectivity_edits, patches_for
+from data_processing.hydrofabric_patches import apply_connectivity, network_edits, patches_for
 
 logger = logging.getLogger(__name__)
 
@@ -144,8 +144,8 @@ def get_network_graph(
     """
     if patches is None:
         patches = patches_for(gpkg_path)
-    edits = connectivity_edits(patches)
-    if not edits:
+    edits = network_edits(patches)
+    if not any(edit[0] == "set_downstream" for edit in edits):
         return get_graph(gpkg_path, pickled_graph_path)
     return _patched_graph(gpkg_path, pickled_graph_path, edits)
 

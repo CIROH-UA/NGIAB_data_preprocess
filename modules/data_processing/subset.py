@@ -39,8 +39,10 @@ def create_subset_gpkg(
     output_gpkg_path: Path,
     is_vpu: bool = False,
     override_gpkg: bool = True,
+    patches: Optional[List[dict]] = None,
 ):
     # ids is a list of nexus and wb ids, or a single vpu id
+    # patches are hydrofabric edits to write into the subset (hydrofabric_patches)
     if not isinstance(ids, list):
         ids = [ids]
     output_gpkg_path.parent.mkdir(parents=True, exist_ok=True)
@@ -71,6 +73,8 @@ def create_subset_gpkg(
         else:
             subset_table(table, ids, hydrofabric, output_gpkg_path)
 
+    # Before the triggers, which need SpatiaLite to maintain the spatial index.
+    apply_patches_to_subset(output_gpkg_path, patches or [], hydrofabric)
     add_triggers_to_gpkg(output_gpkg_path)
     update_geopackage_metadata(output_gpkg_path, hydrofabric=hydrofabric)
 
@@ -92,8 +96,13 @@ def subset_vpu(
             console.print("Exiting...", style="bold red")
             sys.exit()
 
-    create_subset_gpkg(vpu_id, hydrofabric, output_gpkg_path=output_gpkg_path, is_vpu=True)
-    apply_patches_to_subset(output_gpkg_path, patches_for(hydrofabric))
+    create_subset_gpkg(
+        vpu_id,
+        hydrofabric,
+        output_gpkg_path=output_gpkg_path,
+        is_vpu=True,
+        patches=patches_for(hydrofabric),
+    )
     logger.info("Subset complete for VPU %s", vpu_id)
     return output_gpkg_path.parent
 
@@ -132,7 +141,8 @@ def subset(
         paths = FilePaths(output_folder_name)
         output_gpkg_path = paths.geopackage_path
 
-    create_subset_gpkg(upstream_ids, hydrofabric, output_gpkg_path, override_gpkg=override_gpkg)
-    apply_patches_to_subset(output_gpkg_path, patches)
+    create_subset_gpkg(
+        upstream_ids, hydrofabric, output_gpkg_path, override_gpkg=override_gpkg, patches=patches
+    )
     logger.info("Subset complete for %s features (catchments + nexuses)", len(upstream_ids))
     logger.debug("Subset complete for %s catchments", upstream_ids)
