@@ -19,6 +19,7 @@ from data_processing.create_configs import create_modular_configs
 from data_processing.create_realization import (
     MODEL_REGISTRY,
     create_modular_realization,
+    missing_requirements,
     validate_models,
 )
 from data_processing.dataset_utils import save_and_clip_dataset
@@ -55,6 +56,21 @@ MODEL_PRESETS = [
 ]
 DEFAULT_MODELS = MODEL_PRESETS[0][1]
 
+# Descriptions shown next to each --models name in the model picker.
+MODEL_DESCRIPTIONS = {
+    "sloth": "SLoTH: supplies placeholder inputs other models need",
+    "nom": "NOAH-OWP-Modular land surface model",
+    "cfe": "Conceptual Functional Equivalent runoff",
+    "casam": "CASAM runoff",
+    "snow17": "Snow17 snow accumulation and melt",
+    "sac-sma": "Sacramento Soil Moisture Accounting runoff",
+    "lstm": "LSTM streamflow (Python)",
+    "lstm_rust": "LSTM streamflow (Rust)",
+    "dhbv2": "dHBV2 differentiable HBV",
+    "dhbv2_daily": "dHBV2 differentiable HBV, daily",
+    "summa": "SUMMA land model",
+}
+
 
 @main.route("/")
 def index():
@@ -62,6 +78,10 @@ def index():
         "index.html",
         model_presets=MODEL_PRESETS,
         model_names=list(MODEL_REGISTRY),
+        model_info={
+            name: {"description": MODEL_DESCRIPTIONS.get(name, ""), "routable": spec.routable}
+            for name, spec in MODEL_REGISTRY.items()
+        },
     )
 
 
@@ -75,15 +95,37 @@ def requested_models(data: dict) -> tuple[list[str], bool, list[str]]:
     return models, routing, validate_models(models, routing)
 
 
+def only_fixable_warnings(models: list[str], routing: bool) -> bool:
+    """True if every warning for the chain can be fixed by adding models, i.e. it
+    doesn't couple a standalone model with physics models."""
+    fixable = {req["message"] for req in missing_requirements(models)}
+    return all(warning in fixable for warning in validate_models(models, routing))
+
+
 # Check a model chain without building anything, so the Model panel can show
-# dependency warnings as the user picks models.
+# dependency warnings as the user picks models, and offer to add the models
+# that are missing ("requirements": see missing_requirements).
 @main.route("/validate_models", methods=["POST"])
 def validate_models_endpoint():
     try:
-        models, _, warnings = requested_models(json.loads(request.data.decode("utf-8")))
+        models, routing, warnings = requested_models(json.loads(request.data.decode("utf-8")))
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
-    return jsonify({"models": models, "warnings": warnings}), 200
+    requirements = missing_requirements(models)
+    if routing and not MODEL_REGISTRY[models[-1]].routable:
+        requirements.append(
+            {
+                "model": None,
+                "any_of": [
+                    name
+                    for name, spec in MODEL_REGISTRY.items()
+                    if spec.routable and only_fixable_warnings(models + [name], routing)
+                ],
+                "message": "Routing is on but no rainfall-runoff model is used",
+                "insert": "end",
+            }
+        )
+    return jsonify({"models": models, "warnings": warnings, "requirements": requirements}), 200
 
 
 def domain_folder(data: dict) -> str:

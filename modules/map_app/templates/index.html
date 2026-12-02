@@ -19,6 +19,7 @@
     <script src="{{ url_for('static', filename='js/map_layers.js') }}"></script>
     <script src="{{ url_for('static', filename='js/main.js' ) }}"></script>
     <script src="{{ url_for('static', filename='js/domain_search.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/model_picker.js') }}"></script>
     <script>
       // Check local storage first, then fall back to system preference
       // const storedTheme = localStorage.getItem('theme');
@@ -111,23 +112,23 @@
                     <option value="custom">Custom chain…</option>
                 </select>
 
-                <div id="model-custom-row" hidden>
-                    <input
-                        type="text"
-                        id="model-custom"
-                        class="input w-full"
-                        list="model-name-options"
-                        spellcheck="false"
-                        autocomplete="off"
-                        placeholder="e.g. sloth nom cfe">
-                    <datalist id="model-name-options">
-                        {% for name in model_names %}<option value="{{ name }}">{% endfor %}
-                    </datalist>
-                    <p class="panel-hint">
-                        Models in run order, separated by spaces. Available:
-                        <code>{{ model_names | join(' ') }}</code>
-                    </p>
+                <!-- The chain in run order. Editing it switches the preset to Custom. -->
+                <div id="model-chain-editor">
+                    <div id="model-chain" class="model-chain">
+                        <input
+                            type="text"
+                            id="model-custom"
+                            role="combobox"
+                            aria-autocomplete="list"
+                            aria-controls="model-suggest"
+                            aria-expanded="false"
+                            spellcheck="false"
+                            autocomplete="off"
+                            placeholder="add model…">
+                    </div>
+                    <div id="model-suggest" class="model-suggest" role="listbox" hidden></div>
                 </div>
+                <script id="model-info" type="application/json">{{ model_info | tojson }}</script>
 
                 <label class="label cursor-pointer justify-start gap-2" for="routing-checkbox">
                     <input type="checkbox" id="routing-checkbox" class="checkbox checkbox-sm" checked>

@@ -4,6 +4,8 @@
   --panel-margin: 16px;
   --border-color: light-dark(#d8dee4, #2a3a4a);
   --font-mono: 'IBM Plex Mono', 'Monaco', 'Consolas', monospace;
+  /* readable warning text on light backgrounds too */
+  --warning-text: light-dark(#b45309, var(--color-warning));
 }
 
 @media (prefers-color-scheme: dark) {
@@ -849,29 +851,182 @@ body {
 }
 
 /* Model panel: custom chain input and validate_models messages */
-#model-custom-row {
+/* Model chain editor: chips in run order plus an autocomplete input */
+#model-chain-editor {
+  position: relative;
   margin-top: 8px;
 }
 
-#model-custom-row .panel-hint {
-  margin: 6px 0 0;
+.model-chain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 5px 8px;
+  background: var(--color-base-100);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-field, 8px);
+  cursor: text;
 }
 
-#model-custom-row code {
-  font-family: "IBM Plex Mono", monospace;
+.model-chain:focus-within {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+}
+
+.model-chain input {
+  flex: 1 0 80px;
+  min-width: 80px;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  color: inherit;
+}
+
+.model-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--color-base-300);
+  font-family: var(--font-mono);
   font-size: 0.75rem;
-  word-break: break-word;
+  line-height: 1.4;
+  cursor: default;
+}
+
+/* Arrow between chips: the chain runs left to right */
+.model-arrow {
+  margin: 0 -2px;
+  font-size: 0.75rem;
+  opacity: 0.4;
+}
+
+.model-chip button {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  opacity: 0.6;
+  cursor: pointer;
+}
+
+.model-chip button:hover {
+  opacity: 1;
+  background: color-mix(in srgb, currentColor 18%, transparent);
+}
+
+/* A model with an unmet requirement (e.g. CFE without SLoTH) */
+.model-chip.needs {
+  border-color: var(--warning-text);
+  color: var(--warning-text);
+}
+
+.model-suggest {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 50;
+  max-height: 280px;
+  overflow-y: auto;
+  background: var(--color-base-100);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+}
+
+.model-suggest[hidden] {
+  display: none;
+}
+
+.model-option {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.model-option.active {
+  background: var(--color-base-300);
+}
+
+.model-option-name {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+.model-option-desc {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.6;
+}
+
+.model-option-tag {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--color-warning-content);
+  background: var(--color-warning);
 }
 
 .model-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   margin-top: 6px;
   font-size: 0.75rem;
   line-height: 1.4;
-  color: var(--color-warning);
+  color: var(--warning-text);
+}
+
+.model-messages[hidden] {
+  display: none;
 }
 
 .model-messages.error {
   color: var(--color-error);
+}
+
+.model-message-fixes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+
+/* "+ sloth": add a model the chain is missing */
+.model-fix {
+  padding: 1px 8px;
+  border: 1px dashed var(--warning-text);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--warning-text);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+
+.model-fix:hover {
+  background: color-mix(in srgb, var(--warning-text) 15%, transparent);
 }
 
 /* Tail of a failed CLI run's output */

@@ -224,6 +224,7 @@ async function configure() {
 
     const gpkg = await resolveGpkg("creating a realization");
     if (!gpkg) return;
+    if (!(await confirmModelWarnings())) return;
 
     const models = getSelectedModels();
     setStepButtonsDisabled(true);
@@ -280,6 +281,7 @@ async function runNgiab() {
         if (!domain) return;
         inputFeature = domain.input_feature;
     }
+    if (!(await confirmModelWarnings())) return;
 
     setStepButtonsDisabled(true);
     setStepOutput("Running NGIAB... this can take a while.");
@@ -324,6 +326,7 @@ async function runWorkflow() {
 
     const times = requireTimes();
     if (!times) return;
+    if (!(await confirmModelWarnings())) return;
 
     runButton.disabled = true;
     runButton.textContent = "Running...";
