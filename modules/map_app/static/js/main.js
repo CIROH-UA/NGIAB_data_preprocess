@@ -506,13 +506,18 @@ function initSidebar() {
     map?.resize();
   };
   setHidden(localStorage.getItem(SIDEBAR_HIDDEN_KEY) === "1");
+  // On narrow screens the sidebar sits below the map and the page scrolls, so
+  // go back to the top when hiding it and scroll down to it when showing it.
+  const isStacked = () => window.matchMedia("(max-width: 768px)").matches;
   hideButton.addEventListener("click", () => {
     setHidden(true);
-    showButton.focus();
+    if (isStacked()) window.scrollTo(0, 0);
+    showButton.focus({ preventScroll: true });
   });
   showButton.addEventListener("click", () => {
     setHidden(false);
-    hideButton.focus();
+    hideButton.focus({ preventScroll: true });
+    if (isStacked()) sidebar.scrollIntoView({ behavior: "smooth", block: "start" });
   });
 
   resizer.addEventListener("pointerdown", (e) => {

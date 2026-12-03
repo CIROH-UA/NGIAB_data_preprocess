@@ -392,6 +392,19 @@ body {
       min-height: 350px;
       flex: none;
   }
+
+  /* With the sidebar hidden the map takes the whole screen */
+  #app-layout.sidebar-hidden {
+      height: 100vh;
+      height: 100dvh;
+      overflow: hidden;
+  }
+
+  #app-layout.sidebar-hidden #map-area {
+      flex: 1;
+      height: auto;
+      min-height: 0;
+  }
 }
 
 /* Results viewer (styled after the t-route output viewer example) */
