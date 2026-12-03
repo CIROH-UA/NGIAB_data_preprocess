@@ -482,7 +482,8 @@ function initSidebar() {
   const layout = document.getElementById("app-layout");
   const sidebar = document.getElementById("sidebar");
   const resizer = document.getElementById("sidebar-resizer");
-  const toggle = document.getElementById("sidebar-toggle");
+  const showButton = document.getElementById("sidebar-toggle");
+  const hideButton = document.getElementById("sidebar-collapse");
 
   const clampWidth = (width) =>
     Math.round(
@@ -497,17 +498,22 @@ function initSidebar() {
   const saved = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY));
   if (saved) setWidth(saved);
 
+  // The burger in the sidebar title hides it; the floating one over the map,
+  // only shown while it's hidden, brings it back.
   const setHidden = (hidden) => {
     layout.classList.toggle("sidebar-hidden", hidden);
-    toggle.setAttribute("aria-expanded", String(!hidden));
-    toggle.title = hidden ? "Show sidebar" : "Hide sidebar";
     localStorage.setItem(SIDEBAR_HIDDEN_KEY, hidden ? "1" : "");
     map?.resize();
   };
   setHidden(localStorage.getItem(SIDEBAR_HIDDEN_KEY) === "1");
-  toggle.addEventListener("click", () =>
-    setHidden(!layout.classList.contains("sidebar-hidden"))
-  );
+  hideButton.addEventListener("click", () => {
+    setHidden(true);
+    showButton.focus();
+  });
+  showButton.addEventListener("click", () => {
+    setHidden(false);
+    hideButton.focus();
+  });
 
   resizer.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;

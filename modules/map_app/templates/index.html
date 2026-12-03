@@ -40,6 +40,12 @@
                     <h1>NGIAB Data Preprocess</h1>
                     <p>Select catchments by clicking the map</p>
                 </div>
+                <button type="button" id="sidebar-collapse" aria-controls="sidebar"
+                        title="Hide sidebar" aria-label="Hide sidebar">
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M3 6h18v2H3V6zm0 5h18v2H3v-2zm0 5h18v2H3v-2z"/>
+                    </svg>
+                </button>
             </div>
 
             <!-- Basin / gage selection -->
@@ -315,8 +321,9 @@
         <div id="map-area">
             <div id="map"></div>
 
+            <!-- Shown only while the sidebar is hidden -->
             <button type="button" id="sidebar-toggle" aria-controls="sidebar"
-                    aria-expanded="true" title="Hide sidebar">
+                    title="Show sidebar" aria-label="Show sidebar">
                 <svg viewBox="0 0 24 24" aria-hidden="true">
                     <path d="M3 6h18v2H3V6zm0 5h18v2H3v-2zm0 5h18v2H3v-2z"/>
                 </svg>
