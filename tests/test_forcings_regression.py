@@ -85,7 +85,7 @@ def run_forcings(input_id, start_date, end_date, output_name, source="aorc"):
         "start_date": start_date,
         "end_date": end_date,
         "gpkg_path": config_dir / f"{output_name}_subset.gpkg",
-        "raw_nc": output_path / "forcings" / "raw_gridded_data.nc",
+        "raw_nc": output_path / "forcings" / "raw_gridded_data.zarr",
         "forcings_nc": forcings_nc,
     }
 
@@ -206,7 +206,9 @@ class TestGage10109001GriddedForcings:
     def test_netcdf_time_range(self, gage_10109001_output):
         """Checks time range of raw netCDF"""
         with xr.open_dataset(gage_10109001_output["raw_nc"]) as ds:
-            assert ds.time.min().values >= np.datetime64(gage_10109001_output["start_date"])
+            # the raw cache is padded out to whole zarr chunks, so it can start before
+            # the requested start; it just has to cover it
+            assert ds.time.min().values <= np.datetime64(gage_10109001_output["start_date"])
             assert ds.time.max().values <= np.datetime64(gage_10109001_output["end_date"])
 
 

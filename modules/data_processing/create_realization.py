@@ -329,49 +329,71 @@ _STANDALONE_MODEL_LABELS = {
     "summa": "SUMMA",
 }
 
-MODEL_DEPENDENCY_RULES = (
+
+@dataclass(frozen=True)
+class ModelRequirement:
+    """``model`` needs at least one of ``any_of`` in the chain, otherwise ``message`` is
+    a warning. ``coupled_only`` rules only apply when the chain couples models (see
+    _is_coupled). ``insert`` says where a missing model goes in the chain: "start" for
+    models that feed ``model`` (e.g. SLoTH), "end" for models downstream of it."""
+
+    model: str
+    any_of: tuple[str, ...]
+    message: str
+    coupled_only: bool = False
+    insert: str = "start"
+
+    def violated(self, models: list[str]) -> bool:
+        if self.coupled_only and not _is_coupled(models):
+            return False
+        return not any(m in models for m in self.any_of)
+
+
+_RUNOFF_MODELS = ("cfe", "casam", "topmodel", "sac-sma")
+
+MODEL_REQUIREMENTS = (
     # SLoTH required — bootstraps defaults for any model needing inter-model vars at t=0
-    ("cfe", lambda models: "sloth" not in models, "CFE requires SLoTH"),
-    ("casam", lambda models: "sloth" not in models, "CASAM requires SLoTH"),
-    # ("sft", lambda models: "sloth" not in models, "SFT requires SLoTH"),
-    # ("smp", lambda models: "sloth" not in models, "SMP requires SLoTH"),
-    # (
+    ModelRequirement("cfe", ("sloth",), "CFE requires SLoTH"),
+    ModelRequirement("casam", ("sloth",), "CASAM requires SLoTH"),
+    # ModelRequirement("sft", ("sloth",), "SFT requires SLoTH"),
+    # ModelRequirement("smp", ("sloth",), "SMP requires SLoTH"),
+    # ModelRequirement(
     #     "smp",
-    #     lambda models: _is_coupled(models)
-    #     and not any(m in models for m in ("casam", "cfe", "topmodel")),
+    #     ("casam", "cfe", "topmodel"),
     #     "SMP requires one of: CASAM, CFE, or TOPMODEL when coupled",
+    #     coupled_only=True,
+    #     insert="end",
     # ),
-    # (
-    #     "topmodel",
-    #     lambda models: "sloth" not in models and "pet" not in models and "nom" not in models,
-    #     "TOPMODEL requires SLoTH, NOM, or PET",
-    # ),
-    # (
-    #     "sac-sma",
-    #     lambda models: "sloth" not in models and "pet" not in models and "nom" not in models,
-    #     "SAC-SMA requires SLoTH, NOM, or PET",
-    # ),
+    # ModelRequirement("topmodel", ("sloth", "nom", "pet"), "TOPMODEL requires SLoTH, NOM, or PET"),
+    # ModelRequirement("sac-sma", ("sloth", "nom", "pet"), "SAC-SMA requires SLoTH, NOM, or PET"),
     # Snow17 must have a downstream runoff model (unless standalone with only SLoTH)
-    (
+    ModelRequirement(
         "snow17",
-        lambda models: _is_coupled(models)
-        and not any(m in models for m in ("cfe", "casam", "topmodel", "sac-sma")),
+        _RUNOFF_MODELS,
         "Snow17 requires a downstream runoff model (CFE, CASAM, TOPMODEL, or SAC-SMA)",
+        coupled_only=True,
+        insert="end",
     ),
     # NOM with no runoff model is likely misconfigured (unless standalone)
-    (
+    ModelRequirement(
         "nom",
-        lambda models: _is_coupled(models)
-        and not any(m in models for m in ("cfe", "casam", "topmodel", "sac-sma")),
+        _RUNOFF_MODELS,
         "NOM is present but no runoff model (CFE, CASAM, TOPMODEL, SAC-SMA) found",
+        coupled_only=True,
+        insert="end",
     ),
     # SFT: flag if coupled but no downstream consumer and no SMP
-    # (
+    # ModelRequirement(
     #     "sft",
-    #     lambda models: _is_coupled(models)
-    #     and not any(m in models for m in ("cfe", "casam", "smp")),
+    #     ("cfe", "casam", "smp"),
     #     "SFT has no downstream consumer (CFE or CASAM) and no SMP",
+    #     coupled_only=True,
+    #     insert="end",
     # ),
+)
+
+MODEL_DEPENDENCY_RULES = (
+    *((req.model, req.violated, req.message) for req in MODEL_REQUIREMENTS),
     # Standalone models should not couple with physics models
     *(
         (
@@ -425,6 +447,22 @@ def validate_models(models: list[str], routing: bool) -> list:
         warnings.append("Routing is on but no rainfall-runoff model is used")
 
     return warnings
+
+
+def missing_requirements(models: list[str]) -> list[dict]:
+    """The unmet MODEL_REQUIREMENTS for a model chain, for UIs that offer to add the
+    missing models. Each is {model, any_of, message, insert}, where any_of only lists
+    models in MODEL_REGISTRY."""
+    return [
+        {
+            "model": req.model,
+            "any_of": [m for m in req.any_of if m in MODEL_REGISTRY],
+            "message": req.message,
+            "insert": req.insert,
+        }
+        for req in MODEL_REQUIREMENTS
+        if req.model in models and req.violated(models)
+    ]
 
 
 def _insert_sloth_module(

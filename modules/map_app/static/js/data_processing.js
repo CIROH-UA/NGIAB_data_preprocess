@@ -1,54 +1,125 @@
+// The shared run output directory. When set, the forcings/configure/run steps
+// act on this folder instead of deriving one from the selected basin id.
+function getOutputDir() {
+    return document.getElementById("output-dir").value.trim();
+}
+
+// The subset geopackage inside a run output directory, following the
+// <dir>/config/<name>_subset.gpkg convention used by FilePaths.
+function gpkgForOutputDir(dir) {
+    const clean = dir.replace(/\/+$/, "");
+    const name = clean.split("/").pop();
+    return `${clean}/config/${name}_subset.gpkg`;
+}
+
+// Validation shared by the step buttons; each returns null after alerting.
+// The domain is a catchment (cat-…) or a gage (gage-… or USGS-…).
+function requireDomain(action) {
+    const domain = getDomain();
+    if (!domain) {
+        alert(
+            `Please select or enter a catchment like cat-2739307 or a gage like gage-01646500 before ${action}.`
+        );
+        return null;
+    }
+    return { input_feature: domain.id };
+}
+
+function requireTimes() {
+    const startTime = document.getElementById("start-time").value;
+    const endTime = document.getElementById("end-time").value;
+    if (!startTime || !endTime) {
+        alert("Please select both start and end times.");
+        return null;
+    }
+    if (new Date(startTime) >= new Date(endTime)) {
+        alert("Start time must be before end time.");
+        return null;
+    }
+    return { startTime, endTime };
+}
+
+// Return the existing subset geopackage path for a domain, or null.
+async function existingSubsetPath(domain) {
+    const response = await fetch("/subset_check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(domain),
+    });
+    return response.status == 409 ? await response.text() : null;
+}
+
+function setStepOutput(html) {
+    document.getElementById("step-output").innerHTML = html;
+}
+
+// For putting user-typed text (e.g. a custom model chain echoed back in an
+// error) into setStepOutput's HTML.
+function escapeHtml(text) {
+    const el = document.createElement("span");
+    el.textContent = text;
+    return el.innerHTML;
+}
+
+// The tail of a failed CLI run's log, escaped and scrollable.
+function cliLogHtml(text) {
+    return `<pre class="cli-log">${escapeHtml(text)}</pre>`;
+}
+
+// Resolve the subset geopackage for the forcings/configure steps: from the
+// output directory when one is set, otherwise from the selected domain.
+// Alerts and returns null if neither yields a usable geopackage.
+async function resolveGpkg(action) {
+    const outputDir = getOutputDir();
+    if (outputDir) {
+        return gpkgForOutputDir(outputDir);
+    }
+    const domain = requireDomain(action);
+    if (!domain) return null;
+    const gpkg = await existingSubsetPath(domain);
+    if (!gpkg) {
+        alert("No existing geopackage found. Create a subset first.");
+        return null;
+    }
+    return gpkg;
+}
+
+function setStepButtonsDisabled(disabled) {
+    for (const id of ["subset-button", "forcings-button", "configure-button", "run-button"]) {
+        document.getElementById(id).disabled = disabled;
+    }
+}
+
 async function subset() {
-    var cat_id = $('#selected-basins').text()
-    if (cat_id == 'None - get clicking!') {
-        alert('Please select at least one basin in the map before subsetting');
+    const domain = requireDomain("subsetting");
+    if (!domain) return;
+
+    const existing = await existingSubsetPath(domain);
+    if (existing && !confirm("A geopackage already exists for that domain. Overwrite?")) {
+        setStepOutput(`Subset canceled. Geopackage located at <code>${escapeHtml(existing)}</code>`);
         return;
     }
-    fetch('/subset_check', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify([cat_id]),
-    })
-    .then(async response => {
-    // 409 if that subset gpkg path already exists
-        if (response.status == 409) {
-            const filename = await response.text();
-            console.log("check response")
-            if (!confirm('A geopackage already exists with that catchment name. Overwrite?')) {
-                alert("Subset canceled.");
-                document.getElementById('output-path').innerHTML = "Subset canceled. Geopackage located at " + filename;
-                return;
-            }
-        }
-        // check what kind of subset
-        if (document.getElementById('radio-nexus').checked) {
-            var subset_type = 'nexus'
-        } else {
-            var subset_type = 'catchment'
-        }
 
-        const startTime = performance.now(); // Start the timer
-        fetch('/subset', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                // body: JSON.stringify([cat_id]),
-                body: JSON.stringify({ 'cat_id': [cat_id], 'subset_type': subset_type}),
-            })
-                .then(response => response.text())
-                .then(filename => {
-                    console.log(filename);
-                    const endTime = performance.now(); // Stop the timer
-                    const duration = endTime - startTime; // Calculate the duration in milliseconds
-                    console.log('Request took ' + duration / 1000 + ' milliseconds');
-                    document.getElementById('output-path').innerHTML = "Done in " + (duration / 1000).toFixed(2) + "s, subset to <a href='file://" + filename + "'>" + filename + "</a>";
-                })
-                .catch(error => {
-                    console.error('Error:', error);
-                }).finally(() => {
-                    document.getElementById('subset-button').disabled = false;
-                    document.getElementById('subset-loading').style.visibility = "hidden";
-                });
-    });
+    const subsetType = getSubsetType();
+    const started = performance.now();
+
+    setStepButtonsDisabled(true);
+    setStepOutput("Creating subset...");
+    try {
+        const response = await fetch("/subset", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ...domain, subset_type: subsetType }),
+        });
+        const filename = await response.text();
+        if (!response.ok) throw new Error(filename);
+        const seconds = ((performance.now() - started) / 1000).toFixed(2);
+        setStepOutput(`Done in ${seconds} s<br><code>${escapeHtml(filename)}</code>`);
+    } catch (error) {
+        setStepOutput(`Subset failed: ${escapeHtml(error.message)}`);
+    } finally {
+        setStepButtonsDisabled(false);
+    }
 }
 
 function updateProgressBar(percent) {
@@ -58,128 +129,318 @@ function updateProgressBar(percent) {
     barText.textContent = percent + "%";
 }
 
+// Update the forcings UI from one progress message ("NaN" while downloading,
+// "ERROR: <msg>" on failure, otherwise a percentage). Calls done() when the
+// run completes or fails.
+function handleForcingsProgress(data, done) {
+    if (data.startsWith("ERROR: ")) {
+        done();
+        forcingsFailed(data.slice("ERROR: ".length));
+    } else if (data == "NaN") {
+        setStepOutput("Downloading data...");
+        document.getElementById('bar-text').textContent = "Downloading...";
+        document.getElementById('bar').style.animation = "indeterminateAnimation 1s infinite linear";
+    } else {
+        const percent = parseInt(data, 10);
+        updateProgressBar(percent);
+        if (percent > 0 && percent < 100) {
+            document.getElementById('bar').style.animation = "none"; // stop the indeterminate animation
+            setStepOutput("Calculating zonal statistics. See progress below.");
+        } else if (percent >= 100) {
+            updateProgressBar(100); // Ensure the progress bar is full
+            done();
+            setStepOutput("Forcings generated successfully");
+        }
+    }
+}
+
+// Show a forcings failure and stop the progress animation.
+function forcingsFailed(message) {
+    const bar = document.getElementById('bar');
+    bar.style.animation = "none";
+    document.getElementById('bar-text').textContent = "Failed";
+    setStepOutput(`Forcings failed:${cliLogHtml(message)}`);
+}
+
+// Progress is pushed over a websocket until the run completes or fails.
+// Returns the socket so the caller can close it if the request fails.
 function pollForcingsProgress(progressFile) {
-    const interval = setInterval(() => {
-        fetch('/forcings_progress', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(progressFile),
-        })
-            .then(response => response.text())
-            .then(data => {
-                if (data == "NaN") {
-                    document.getElementById('forcings-output-path').textContent = "Downloading data...";
-                    document.getElementById('bar-text').textContent = "Downloading...";
-                    document.getElementById('bar').style.animation = "indeterminateAnimation 1s infinite linear";
-                } else {
-                    const percent = parseInt(data, 10);
-                    updateProgressBar(percent);
-                    if (percent > 0 && percent < 100) {
-                        document.getElementById('bar').style.animation = "none"; // stop the indeterminate animation
-                        document.getElementById('forcings-output-path').textContent = "Calculating zonal statistics. See progress below.";
-                    } else if (percent >= 100) {
-                        updateProgressBar(100); // Ensure the progress bar is full
-                        clearInterval(interval);
-                        document.getElementById('forcings-output-path').textContent = "Forcings generated successfully";
-                    }
-                }
-            })
-            .catch(error => {
-                console.error('Progress polling error:', error);
-                clearInterval(interval);
-            });
-    }, 1000); // Poll every second
+    const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${protocol}//${location.host}/ws/forcings_progress`);
+    ws.onopen = () => ws.send(JSON.stringify(progressFile));
+    ws.onmessage = (event) => handleForcingsProgress(event.data, () => ws.close());
+    return ws;
 }
 
 async function forcings() {
-    fetch('/subset_check', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify([cat_id]),
+    const times = requireTimes();
+    if (!times) return;
+
+    const gpkg = await resolveGpkg("generating forcings");
+    if (!gpkg) return;
+
+    const source = document.getElementById("datasource-toggle").checked ? "aorc" : "nwm";
+
+    setStepButtonsDisabled(true);
+    setStepOutput("Generating forcings...");
+    document.getElementById("progress").classList.add("active");
+    updateProgressBar(0);
+    let progressSocket = null;
+    try {
+        const progressResponse = await fetch("/make_forcings_progress_file", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(gpkg),
+        });
+        const progressFile = await progressResponse.text();
+        if (!progressResponse.ok) throw new Error(progressFile);
+        progressSocket = pollForcingsProgress(progressFile);
+
+        const response = await fetch("/forcings", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                forcing_dir: gpkg,
+                start_time: times.startTime,
+                end_time: times.endTime,
+                source: source,
+            }),
+        });
+        if (!response.ok) {
+            throw new Error((await response.text()) || `server returned ${response.status}`);
+        }
+    } catch (error) {
+        progressSocket?.close();
+        forcingsFailed(error.message);
+    } finally {
+        setStepButtonsDisabled(false);
+    }
+}
+
+// Create the realization/model configuration for an existing subset.
+async function configure() {
+    const times = requireTimes();
+    if (!times) return;
+
+    const gpkg = await resolveGpkg("creating a realization");
+    if (!gpkg) return;
+    if (!(await confirmModelWarnings())) return;
+
+    const models = getSelectedModels();
+    setStepButtonsDisabled(true);
+    setStepOutput("Creating realization...");
+    try {
+        const response = await fetch("/realization", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                forcing_dir: gpkg,
+                start_time: times.startTime,
+                end_time: times.endTime,
+                models,
+                routing: isRoutingEnabled(),
+            }),
+        });
+        if (!response.ok) {
+            const message = response.headers.get("Content-Type")?.includes("json")
+                ? (await response.json()).error
+                : `server returned ${response.status}`;
+            throw new Error(message);
+        }
+        const data = await response.json();
+        let output = `Realization created for ${escapeHtml(data.models.join(" → "))}`;
+        if (!data.routing) output += " (t-route off)";
+        if (data.warnings.length) output += `<br>Warnings: ${escapeHtml(data.warnings.join("; "))}`;
+        setStepOutput(output);
+    } catch (error) {
+        setStepOutput(`Configure failed: ${escapeHtml(error.message)}`);
+    } finally {
+        setStepButtonsDisabled(false);
+    }
+}
+
+// Run NGIAB against the already-preprocessed output folder. The CLI's --run
+// flag validates the folder and runs any missing steps first.
+async function runNgiab() {
+    const times = requireTimes();
+    if (!times) return;
+
+    // Prefer the shared output directory, which is passed to the CLI as -o so
+    // the run happens in that folder. The domain comes from its name when it
+    // follows the cat-<id>/gage-<id> convention, otherwise from the selected
+    // id (e.g. for vpu-01 or a custom --output_name folder).
+    let inputFeature;
+    const outputDir = getOutputDir();
+    const name = outputDir.replace(/\/+$/, "").split("/").pop();
+    if (/^(gage|cat)-\d+$/.test(name)) {
+        inputFeature = name;
+    } else {
+        const domain = requireDomain(
+            outputDir ? `running ${name}, whose folder name isn't cat-<id> or gage-<id>` : "running"
+        );
+        if (!domain) return;
+        inputFeature = domain.input_feature;
+    }
+    if (!(await confirmModelWarnings())) return;
+
+    setStepButtonsDisabled(true);
+    setStepOutput("Running NGIAB... this can take a while.");
+    try {
+        const response = await fetch("/run_cli", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                input_feature: inputFeature,
+                output_dir: outputDir || undefined,
+                start_time: times.startTime,
+                end_time: times.endTime,
+                // Used if --run has to build a missing realization first.
+                models: getSelectedModels(),
+                routing: isRoutingEnabled(),
+                steps: ["run"],
+            }),
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Run failed");
+        setStepOutput(`NGIAB run complete<br><code>${escapeHtml(data.output_dir)}</code>`);
+
+        // Show this run's t-route results on the map right away.
+        document.getElementById("output-dir").value = data.output_dir;
+        populateOutputDirOptions();
+        loadResults();
+    } catch (error) {
+        setStepOutput(`Run failed:${cliLogHtml(error.message)}`);
+    } finally {
+        setStepButtonsDisabled(false);
+    }
+}
+
+// Collect workflow options from the UI and run the complete CLI workflow.
+async function runWorkflow() {
+    const domain = requireDomain("running the workflow");
+    if (!domain) return;
+    const inputFeature = domain.input_feature;
+
+    const runButton = document.getElementById("run-cli-button");
+    const outputBox = document.getElementById("run-cli-output");
+
+    const times = requireTimes();
+    if (!times) return;
+    if (!(await confirmModelWarnings())) return;
+
+    runButton.disabled = true;
+    runButton.textContent = "Running...";
+
+    const workflowStartTime = Date.now();
+
+    // Show a running state while the backend processes the workflow.
+    outputBox.innerHTML = `
+        <div><strong>⏳ Workflow running...</strong></div>
+
+        <div style="margin-top:8px;">
+            This may take several minutes, especially when generating forcings or running NextGen.
+        </div>
+
+        <div style="margin-top:10px; color: var(--secondary-text);">
+            <strong>Workflow steps:</strong><br>
+            Subset hydrofabric → Generate forcings → Create realization → Run NextGen simulation
+        </div>
+
+        <div style="margin-top:12px;">
+            Elapsed time: <span id="workflow-elapsed">0s</span>
+        </div>
+    `;
+
+    // Keep an elapsed timer visible until the workflow request completes.
+    const elapsedTimer = setInterval(() => {
+        const elapsedSeconds = Math.floor((Date.now() - workflowStartTime) / 1000);
+        const minutes = Math.floor(elapsedSeconds / 60);
+        const seconds = elapsedSeconds % 60;
+
+        const elapsedElement = document.getElementById("workflow-elapsed");
+        if (elapsedElement) {
+            elapsedElement.textContent =
+                minutes > 0 ? `${minutes}m ${seconds}s` : `${seconds}s`;
+        }
+    }, 1000);
+
+    // Send the selected input, forcing source, and model to Flask.
+    fetch("/run_cli", {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+            input_feature: inputFeature,
+            start_time: times.startTime,
+            end_time: times.endTime,
+            source: document.getElementById("datasource-toggle").checked ? "aorc" : "nwm",
+            subset_type: getSubsetType(),
+            models: getSelectedModels(),
+            routing: isRoutingEnabled()
+        })
     })
     .then(async response => {
-        // 409 if that subset gpkg path already exists
-        if (response.status == 409) {
-            const filename = await response.text();
-            console.log('getting forcings');
-            document.getElementById('forcings-button').disabled = true;
-            document.getElementById('forcings-loading').style.visibility = "visible";
+        const data = await response.json();
 
-            const forcing_dir = filename;
-            console.log('forcing_dir:', forcing_dir);
-            const start_time = document.getElementById('start-time').value;
-            const end_time = document.getElementById('end-time').value;
-            if (forcing_dir === '' || start_time === '' || end_time === '') {
-                alert('Please enter a valid output path, start time, and end time');
-                document.getElementById('time-warning').style.color = 'red';
-                return;
-            }
-
-            // get the position of the nwm aorc forcing toggle
-            // false means nwm forcing, true means aorc forcing
-            var nwm_aorc = document.getElementById('datasource-toggle').checked;
-            var source = nwm_aorc ? 'aorc' : 'nwm';
-            console.log('source:', source);
-
-            fetch('/make_forcings_progress_file', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(forcing_dir),
-            })
-            .then(async (response) => response.text())
-            .then(progressFile => {
-                pollForcingsProgress(progressFile); // Start polling for progress
-            })
-            fetch('/forcings', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ 'forcing_dir': forcing_dir, 'start_time': start_time, 'end_time': end_time , 'source': source}),
-            })
-            .then(response => response.text())
-            .catch(error => {
-                console.error('Error:', error);
-            }).finally(() => {
-                document.getElementById('forcings-button').disabled = false;
-            });
-        } else {
-            alert('No existing geopackage found. Please subset the data before getting forcings');
-            return;
+        if (!response.ok) {
+            throw new Error(data.error || "Failed to start workflow");
         }
+
+        return data;
     })
-}
 
-async function realization() {
-    if (document.getElementById('output-path').textContent === '') {
-        alert('Please subset the data before getting a realization');
-        return;
-    }
-    console.log('getting realization');
-    document.getElementById('realization-button').disabled = true;
-    const forcing_dir = document.getElementById('output-path').textContent;
-    const start_time = document.getElementById('start-time').value;
-    const end_time = document.getElementById('end-time').value;
-    if (forcing_dir === '' || start_time === '' || end_time === '') {
-        alert('Please enter a valid output path, start time, and end time');
-        document.getElementById('time-warning').style.color = 'red';
-        return;
-    }
-    document.getElementById('realization-output-path').textContent = "Generating realization...";
-    fetch('/realization', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ 'forcing_dir': forcing_dir, 'start_time': start_time, 'end_time': end_time }),
-    }).then(response => response.text())
-        .then(response_code => {
-            document.getElementById('realization-output-path').textContent = "Realization generated";
-        })
-        .catch(error => {
-            console.error('Error:', error);
-        }).finally(() => {
-            document.getElementById('realization-button').disabled = false;
+    // Display the output folder and generated command after the workflow completes.
+    .then(data => {
+        const outputPath = data.output_dir;
+
+        outputBox.innerHTML = `
+            <div><strong>✅ Preprocessing and NextGen simulation completed successfully.</strong></div>
+
+            <div style="margin-top:12px;">
+                <strong>Output</strong><br>
+                <code id="workflow-output-path">${escapeHtml(outputPath)}</code>
+                <span
+                    id="copy-output-path"
+                    title="Copy output path"
+                    style="cursor:pointer; margin-left:8px; user-select:none;">📋</span>
+            </div>
+
+            <details style="margin-top:12px;">
+                <summary>Show Command</summary>
+                <pre><code>${escapeHtml(data.command)}</code></pre>
+            </details>
+        `;
+
+        // Bound here rather than inline so the path is never parsed as JS.
+        const copyButton = document.getElementById("copy-output-path");
+        copyButton.addEventListener("click", () => {
+            navigator.clipboard.writeText(outputPath);
+            copyButton.textContent = "✔";
+            copyButton.title = "Copied!";
+            setTimeout(() => {
+                copyButton.textContent = "📋";
+                copyButton.title = "Copy output path";
+            }, 1200);
         });
+
+        // Show this run's t-route results on the map right away.
+        document.getElementById("output-dir").value = outputPath;
+        populateOutputDirOptions();
+        loadResults();
+    })
+    .catch(error => {
+        outputBox.innerHTML = "❌ Workflow failed." + cliLogHtml(error.message);
+    })
+    .finally(() => {
+        clearInterval(elapsedTimer);
+        runButton.disabled = false;
+        runButton.textContent = "Run Workflow";
+    });
 }
 
-// These functions are exported by data_processing.js
 document.getElementById('subset-button').addEventListener('click', subset);
 document.getElementById('forcings-button').addEventListener('click', forcings);
-document.getElementById('realization-button').addEventListener('click', realization);
+document.getElementById('configure-button').addEventListener('click', configure);
+document.getElementById('run-button').addEventListener('click', runNgiab);
+document.getElementById('run-cli-button').addEventListener('click', runWorkflow);

@@ -19,7 +19,11 @@ with rich.status.Status("loading") as status:
     from data_processing.datasets import load_aorc_zarr, load_v3_retrospective_zarr
     from data_processing.file_paths import FilePaths
     from data_processing.forcings import create_forcings
-    from data_processing.gpkg_utils import get_cat_from_gage_id, get_catid_from_point
+    from data_processing.gpkg_utils import (
+        GAGE_PREFIXES,
+        get_cat_from_gage_id,
+        get_catid_from_point,
+    )
     from data_processing.graph_utils import get_upstream_cats
     from data_processing.create_realization import (
         validate_models,
@@ -30,6 +34,14 @@ with rich.status.Status("loading") as status:
     from data_sources.source_validation import validate_hydrofabric, validate_output_dir
     from ngiab_data_cli.arguments import parse_arguments
     from ngiab_data_cli.custom_logging import set_logging_to_critical_only, setup_logging
+
+
+def normalize_gage_id(input_feature: str) -> str:
+    """gage-<site number> for a gage given as 01646500, gage-01646500 or USGS-01646500."""
+    site = input_feature.split("-")[-1]
+    if not site.isdigit():
+        raise ValueError(f"{input_feature} isn't a gage ID, expected e.g. gage-01646500")
+    return "gage-" + site
 
 
 def validate_input(args: argparse.Namespace) -> Tuple[str, str]:
@@ -69,18 +81,21 @@ def validate_input(args: argparse.Namespace) -> Tuple[str, str]:
     if args.input_feature:
         input_feature = args.input_feature.replace("_", "-")
 
-        if args.gage and not input_feature.startswith("gage-"):
-            input_feature = "gage-" + input_feature
-
         # look at the prefix for autodetection, if -g or -l is used then there is no prefix
         if len(input_feature.split("-")) > 1:
             prefix = input_feature.split("-")[0]
-            if prefix.lower() == "gage":
+            if prefix.lower() in GAGE_PREFIXES:
                 args.gage = True
             elif prefix.lower() == "wb":
                 logging.warning("Waterbody IDs are no longer supported!")
                 logging.warning("Automatically converting %s to catid", input_feature)
                 time.sleep(2)
+
+        # gages are always gage-<site number>, whether given as gage-, usgs- or -g <number>,
+        # so they all land in the same output folder
+        if args.gage and not args.latlon:
+            input_feature = normalize_gage_id(input_feature)
+            args.input_feature = input_feature
 
         # always add or replace the prefix with cat if it is not a lat lon or gage
         if not args.latlon and not args.gage:
@@ -228,7 +243,7 @@ def main() -> None:
                 data = load_v3_retrospective_zarr()
             gdf = gpd.read_file(paths.geopackage_path, layer="divides")
             cached_data = save_and_clip_dataset(
-                data, gdf, args.start_date, args.end_date, paths.cached_nc_file
+                data, gdf, args.start_date, args.end_date, paths.cached_zarr_file
             )
 
             create_forcings(

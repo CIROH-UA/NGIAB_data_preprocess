@@ -1,303 +1,600 @@
-var colorDict = {
-  selectedCatOutline: getComputedStyle(document.documentElement).getPropertyValue('--selected-cat-outline'),
-  selectedCatFill: getComputedStyle(document.documentElement).getPropertyValue('--selected-cat-fill'),
-  upstreamCatOutline: getComputedStyle(document.documentElement).getPropertyValue('--upstream-cat-outline'),
-  upstreamCatFill: getComputedStyle(document.documentElement).getPropertyValue('--upstream-cat-fill'),
-  flowlineToCatOutline: getComputedStyle(document.documentElement).getPropertyValue('--flowline-to-cat-outline'),
-  flowlineToNexusOutline: getComputedStyle(document.documentElement).getPropertyValue('--flowline-to-nexus-outline'),
-  nexusOutline: getComputedStyle(document.documentElement).getPropertyValue('--nexus-outline'),
-  nexusFill: getComputedStyle(document.documentElement).getPropertyValue('--nexus-fill'),
-  clearFill: getComputedStyle(document.documentElement).getPropertyValue('--clear-fill')
-};
+// Map and workflow-form wiring for the preprocessor UI.
+// This script is loaded in <head>, so nothing here may touch the DOM at the
+// top level — all lookups and listener registration happen inside the
+// DOMContentLoaded handler at the bottom of the file.
+// Depends on map_layers.js (loaded first) for updateIncomingStyle and HIDDEN_FILTER.
 
-// A function that creates a cli command from the interface
-function create_cli_command() {
-  const cliPrefix = document.getElementById("cli-prefix");
-  cliPrefix.style.opacity = 1;
-  var selected_basins = $("#selected-basins").text();
-  var start_time = document.getElementById("start-time").value.split("T")[0];
-  var end_time = document.getElementById("end-time").value.split("T")[0];
-  var command = `-i ${selected_basins} --subset --start ${start_time} --end ${end_time} --forcings --realization --run`;
-  var command_all = `-i ${selected_basins} --start ${start_time} --end ${end_time} --all`;
-  if (selected_basins != "None - get clicking!") {
-    $("#cli-command").text(command);
+let map;
+let gageHoverPopup;
+let selectedGageMarker = null;
+
+// Last divide clicked on the map (with its upstream index range and that of
+// its outlet flowpath), kept so the upstream highlight can be recomputed when
+// the subset type changes.
+let lastClickedDivide = null;
+
+// ---------------------------------------------------------------------------
+// Workflow form
+// ---------------------------------------------------------------------------
+
+// Parse a Domain entry the way the CLI's -i does: a gage-/gages-/usgs- prefix
+// (any case, - or _) is a gage, otherwise it's a catchment (cat-N, wb-N or a
+// bare number). Returns { type: "gage", id: "gage-<site>", site } or
+// { type: "basin", id: "cat-<n>" }, or null if it's neither.
+function parseDomainInput(text) {
+  const value = text.trim();
+  const gage = /^(?:gages?|usgs)[-_](\d+)$/i.exec(value);
+  if (gage) return { type: "gage", id: `gage-${gage[1]}`, site: gage[1] };
+  const cat = /^(?:(?:cat|wb)[-_])?(\d+)$/i.exec(value);
+  if (cat) return { type: "basin", id: `cat-${cat[1]}` };
+  return null;
+}
+
+// The parsed Domain input (see parseDomainInput), or null.
+function getDomain() {
+  return parseDomainInput(document.getElementById("workflow-input").value);
+}
+
+// Fill in the Domain input (cat-<n> or gage-<site>), as when a feature is
+// picked on the map.
+function setWorkflowInput(value) {
+  document.getElementById("workflow-input").value = value;
+  updateCliCommand();
+}
+
+function updateCliPrefix() {
+  const usePip = document.getElementById("runcmd-toggle").checked;
+  document.getElementById("cli-prefix").textContent = usePip
+    ? "python -m ngiab_data_cli"
+    : "uvx ngiab-prep";
+}
+
+// Rebuild the CLI command preview from the current form state.
+function updateCliCommand() {
+  const workflowInput = document.getElementById("workflow-input").value.trim();
+
+  // The prefix starts hidden (opacity 0 in css) until there is a command.
+  document.getElementById("cli-prefix").style.opacity = workflowInput ? 1 : 0;
+
+  if (!workflowInput) {
+    document.getElementById("cli-command").textContent = "";
+    return;
+  }
+
+  const startDate = document.getElementById("start-time").value.split("T")[0];
+  const endDate = document.getElementById("end-time").value.split("T")[0];
+  const domain = getDomain();
+  let command = `-i ${domain?.id ?? workflowInput}`;
+  // nexus is the CLI default, and gages always subset by catchment.
+  if (domain?.type !== "gage" && getSubsetType() === "catchment") {
+    command += " --subset_type catchment";
+  }
+  command += ` -sfr --start ${startDate} --end ${endDate}`;
+  const models = getSelectedModels();
+  if (models.length) command += ` --models ${models.join(" ")}`;
+  if (!isRoutingEnabled()) command += " --no-routing";
+  command += " --run";
+
+  document.getElementById("cli-command").textContent = command;
+}
+
+// ---------------------------------------------------------------------------
+// Run options (the model chain itself lives in model_picker.js)
+// ---------------------------------------------------------------------------
+
+// The Subset type radio: "nexus" (everything into the downstream nexus) or
+// "catchment" (everything into the selected catchment), as the CLI's
+// --subset_type takes.
+function getSubsetType() {
+  return document.getElementById("radio-nexus").checked ? "nexus" : "catchment";
+}
+
+function isRoutingEnabled() {
+  return document.getElementById("routing-checkbox").checked;
+}
+
+// Copy the full CLI command (prefix + arguments) to the clipboard.
+async function copyCliCommand() {
+  let prefix = document.getElementById("cli-prefix").textContent;
+  if (prefix && !prefix.endsWith(" ")) prefix += " ";
+  const fullCommand = prefix + document.getElementById("cli-command").textContent;
+
+  const button = document.getElementById("copy-to-clip");
+  const copyText = button.querySelector(".copy-text");
+  try {
+    await navigator.clipboard.writeText(fullCommand);
+    button.classList.add("copied");
+    copyText.textContent = "Copied!";
+    setTimeout(() => {
+      button.classList.remove("copied");
+      copyText.textContent = "Copy";
+    }, 2000);
+  } catch (error) {
+    console.error("Failed to copy text:", error);
   }
 }
 
-function updateCommandPrefix() {
-  const toggleInput = document.getElementById("runcmd-toggle");
-  const cliPrefix = document.getElementById("cli-prefix");
-  const uvxText = "uvx --from ngiab_data_preprocess cli";
-  const pythonText = "python -m ngiab_data_cli";
-  // Set initial handle text based on the default state using data attribute
-  cliPrefix.textContent = toggleInput.checked ? pythonText : uvxText;
+function placeGageMarker(gageId, coordinates) {
+  selectedGageMarker?.remove();
+  selectedGageMarker = new maplibregl.Marker()
+    .setLngLat(coordinates)
+    .setPopup(new maplibregl.Popup().setHTML(`Gage ${gageId}`))
+    .addTo(map);
+  map.flyTo({ center: coordinates, zoom: 10, essential: true });
 }
-document.getElementById("runcmd-toggle").addEventListener('change', updateCommandPrefix);
 
-// These functions are exported by data_processing.js
-document.getElementById('map').addEventListener('click', create_cli_command);
-document.getElementById('start-time').addEventListener('change', create_cli_command);
-document.getElementById('end-time').addEventListener('change', create_cli_command);
+// Zoom to a gage (USGS site number) and drop a marker on it, at its
+// hydrofabric location. Resolves true if the hydrofabric has the gage; if it
+// doesn't and `fallback` ([lon, lat]) is given, the marker goes there instead.
+async function zoomToGage(gageId, fallback) {
+  if (!gageId) return false;
 
+  try {
+    const response = await fetch("/gage_location", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ gage_id: gageId }),
+    });
+    const data = await response.json();
 
-// add the PMTiles plugin to the maplibregl global.
-let protocol = new pmtiles.Protocol({ metadata: true });
-maplibregl.addProtocol("pmtiles", protocol.tile);
-
-// select light-style if the browser is in light mode
-// select dark-style if the browser is in dark mode
-var style = 'https://communityhydrofabric.s3.us-east-1.amazonaws.com/map/styles/light-style.json';
-var colorScheme = "light";
-if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-  style = 'https://communityhydrofabric.s3.us-east-1.amazonaws.com/map/styles/dark-style.json';
-  colorScheme = "dark";
+    if (response.ok) {
+      placeGageMarker(data.gage_id, [data.lon, data.lat]);
+      return true;
+    }
+    console.error(data.error);
+  } catch (error) {
+    console.error("Error zooming to gage:", error);
+  }
+  if (fallback) placeGageMarker(gageId, fallback);
+  return false;
 }
-var map = new maplibregl.Map({
-  container: "map", // container id
-  style: style, // style URL
-  center: [-96, 40], // starting position [lng, lat]
-  zoom: 4, // starting zoom
-});
 
-map.on("load", () => {
-  map.addSource("camels_basins", {
-    type: "vector",
-    url: "pmtiles://https://communityhydrofabric.s3.us-east-1.amazonaws.com/map/camels.pmtiles",
+// Zoom to a catchment ("cat-123") and select it as if it had been clicked.
+// Resolves false if the hydrofabric doesn't have it.
+async function zoomToCatchment(catId) {
+  const response = await fetch("/catchment_location", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ cat_id: catId }),
   });
-  map.addLayer({
-    id: "camels",
-    type: "line",
-    source: "camels_basins",
-    "source-layer": "camels_basins",
-    layout: {},
-    filter: ["any", ["==", "hru_id", ""]],
-    paint: {
-      "line-width": 1.5,
-      "line-color": ["rgba", 134, 30, 232, 1],
+  if (!response.ok) {
+    console.error((await response.json()).error);
+    return false;
+  }
+  const { bounds } = await response.json();
+  const [minX, minY, maxX, maxY] = bounds;
+  map.fitBounds([[minX, minY], [maxX, maxY]], { padding: 80, maxZoom: 12 });
+
+  // Once its tiles are in, highlight it and its upstreams like a click would.
+  const num = Number(catId.replace(/^cat-/, ""));
+  map.once("moveend", () => {
+    map.once("idle", () => {
+      const divide = map.querySourceFeatures("divides", {
+        sourceLayer: "divides",
+        filter: ["==", ["id"], num],
+      })[0];
+      // Selection is disabled while t-route results are painted, as for clicks.
+      if (divide && !resultsState.originalPaint) {
+        selectDivide(divide, { lng: (minX + maxX) / 2, lat: (minY + maxY) / 2 });
+      }
+    });
+  });
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Map
+// ---------------------------------------------------------------------------
+
+function initMap() {
+  const protocol = new pmtiles.Protocol({ metadata: true });
+  maplibregl.addProtocol("pmtiles", protocol.tile);
+  maplibregl.setWorkerCount(4);
+
+  // Same basemap as the datastream viewer.
+  const styleUrl = "https://tiles.openfreemap.org/styles/liberty";
+
+  map = new maplibregl.Map({
+    container: "map",
+    center: [-96, 40],
+    zoom: 4,
+    validateStyle: false,
+  });
+  // updateIncomingStyle merges the hydrofabric sources and layers into the basemap.
+  map.setStyle(styleUrl, { transformStyle: updateIncomingStyle });
+
+  // Its own class so it stacks above the results flowpath tooltip.
+  gageHoverPopup = new maplibregl.Popup({
+    closeButton: false,
+    closeOnClick: false,
+    className: "gage-popup",
+    maxWidth: "320px",
+  });
+
+  // Resolving a divide's outlet flowpath needs loaded tiles, so defer clicks
+  // that land before the first full load.
+  map.on("click", "divides", (e) => {
+    if (e.target.loaded()) return onDivideClick(e);
+    e.target.once("load", () => onDivideClick(e));
+  });
+  map.on("mouseenter", "divides", () => {
+    map.getCanvas().style.cursor = "pointer";
+  });
+  map.on("mouseleave", "divides", () => {
+    map.getCanvas().style.cursor = "";
+  });
+  map.on("click", "conus_gages", onGageClick);
+  map.on("mouseenter", "conus_gages", onGageMouseEnter);
+  map.on("mouseleave", "conus_gages", onGageMouseLeave);
+}
+
+// Find the flowpath feature with the given id in the loaded tiles.
+function queryFlowpath(flowpathId) {
+  return map.querySourceFeatures("flowpaths", {
+    sourceLayer: "flowpaths",
+    filter: ["==", ["id"], flowpathId],
+  })[0];
+}
+
+function onDivideClick(e) {
+  // Selection is disabled while t-route results are painted on the flowpaths.
+  if (resultsState.originalPaint) return;
+  if (!e.features?.length) return;
+  selectDivide(e.features[0], e.lngLat);
+}
+
+// Select a divide feature (clicked or searched for) and highlight its upstreams.
+function selectDivide(divide, lngLat) {
+  // The divide's outlet flowpath (toid) carries the wider upstream range used
+  // for nexus subsetting.
+  const outletFlowpath = queryFlowpath(divide.properties.toid);
+
+  lastClickedDivide = {
+    catId: `cat-${divide.id}`,
+    lngLat,
+    upstreamId: divide.properties.upstream_id,
+    numUpstreams: divide.properties.num_upstreams,
+    outlet: outletFlowpath && {
+      upstreamId: outletFlowpath.properties.upstream_id,
+      numUpstreams: outletFlowpath.properties.num_upstreams,
     },
-  });
-});
+  };
 
-if (colorScheme == "light") {
-  nwm_paint = {
-    "line-width": 1,
-    "line-color": ["rgba", 0, 0, 0, 1],
-  };
-  aorc_paint = {
-    "line-width": 1,
-    "line-color": ["rgba", 71, 58, 222, 1],
-  };
-}
-if (colorScheme == "dark") {    
-  nwm_paint = {
-    "line-width": 1,
-    "line-color": ["rgba", 255, 255, 255, 1],
-  };
-  aorc_paint = {
-    "line-width": 1,
-    "line-color": ["rgba", 242, 252, 126, 1],
-  };
+  setWorkflowInput(lastClickedDivide.catId);
+  updateUpstreamHighlight();
 }
 
+// Highlight the last clicked divide and everything upstream of it, entirely
+// client-side: the tiles carry a preorder index where a feature's upstreams
+// are exactly those with upstream_id in (upstream_id, upstream_id + num_upstreams].
+function updateUpstreamHighlight() {
+  if (!lastClickedDivide) return;
+  const { upstreamId, numUpstreams, outlet, lngLat } = lastClickedDivide;
 
-map.on("load", () => {
-  map.addSource("nwm_zarr_chunks", {
-    type: "vector",
-    url: "pmtiles://https://communityhydrofabric.s3.us-east-1.amazonaws.com/map/forcing_chunks/nwm_retro_v3_zarr_chunks.pmtiles",
-  });
-  map.addSource("aorc_zarr_chunks", {
-    type: "vector",
-    url: "pmtiles://https://communityhydrofabric.s3.us-east-1.amazonaws.com/map/forcing_chunks/aorc_zarr_chunks.pmtiles",
-  });
-  map.addLayer({
-    id: "nwm_zarr_chunks",
-    type: "line",
-    source: "nwm_zarr_chunks",
-    "source-layer": "nwm_zarr_chunks",
-    layout: {},
-    filter: ["any"],
-    paint: nwm_paint,
-  });
-  map.addLayer({
-    id: "aorc_zarr_chunks",
-    type: "line",
-    source: "aorc_zarr_chunks",
-    "source-layer": "aorc_zarr_chunks",
-    layout: {},
-    filter: ["any"],
-    paint: aorc_paint,
-  });
-});
+  // Nexus mode subsets from the divide's outlet flowpath, which also covers
+  // sibling catchments draining to the same nexus.
+  const byNexus = document.getElementById("radio-nexus").checked;
+  if (byNexus && !outlet) {
+    console.warn("Outlet flowpath not in loaded tiles; falling back to catchment subset");
+  }
+  const range = (byNexus && outlet) || { upstreamId, numUpstreams };
 
-function update_map(cat_id, e) {
-  $('#selected-basins').text(cat_id)
-  map.setFilter('selected-catchments', ['any', ['in', 'divide_id', cat_id]]);
-  map.setFilter('upstream-catchments', ['any', ['in', 'divide_id', ""]])
-  // get the position of the subset toggle
-  // false means subset by nexus, true means subset by catchment
-  var nexus_catchment = document.getElementById('radio-catchment').checked;
-  var subset_type = nexus_catchment ? 'catchment' : 'nexus';
-  console.log('subset_type:', subset_type);
+  map.setFilter("selected-divides", ["==", "upstream_id", upstreamId]);
+  map.setFilter("upstream-divides", [
+    "all",
+    [">", "upstream_id", range.upstreamId],
+    ["<=", "upstream_id", range.upstreamId + range.numUpstreams],
+    ["!=", "upstream_id", upstreamId],
+  ]);
 
-  if (subset_type == 'catchment') {
-    fetch('/get_upstream_catids', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(cat_id),
-    })
-    .then(response => response.json())
-    .then(data => {
-      map.setFilter('upstream-catchments', ['any', ['in', 'divide_id', ...data]]);
-      if (data.length === 0) {
-        new maplibregl.Popup()
-          .setLngLat(e.lngLat)
-          .setHTML('No upstreams')
-          .addTo(map);
+  if (range.numUpstreams === 0) {
+    new maplibregl.Popup().setLngLat(lngLat).setHTML("No upstreams").addTo(map);
+  }
+}
+
+// USGS site number of a gage feature; its hl_uri is "gages-<site>".
+function gageSiteNumber(feature) {
+  return String(feature.properties.hl_uri).replace(/^gages-/, "");
+}
+
+function onGageClick(e) {
+  const gageId = gageSiteNumber(e.features[0]);
+  setWorkflowInput(`gage-${gageId}`);
+
+  const usgsUrl = `https://waterdata.usgs.gov/monitoring-location/${gageId}`;
+  new maplibregl.Popup()
+    .setLngLat(e.lngLat)
+    .setHTML(
+      `Selected gage ${gageId}<br>` +
+      `<a href="${usgsUrl}" target="_blank" rel="noopener noreferrer">Open USGS monitoring location</a>`
+    )
+    .addTo(map);
+}
+
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
+const formatNumber = (value, digits = 0) =>
+  value.toLocaleString(undefined, { maximumFractionDigits: digits });
+const formatDate = (ms) => new Date(ms).toISOString().slice(0, 10);
+
+// Tooltip for a hydrofabric gage, filled out from the USGS site list (the
+// domain search's catalog) when it has the site.
+function gageTooltipHtml(feature) {
+  const site = gageSiteNumber(feature);
+  const info = DomainSearch.siteInfo(site);
+  const rows = [];
+  const row = (label, value) =>
+    rows.push(`<tr><th>${label}</th><td>${value}</td></tr>`);
+
+  let html = `<div class="gage-tooltip">`;
+  if (info) {
+    html += `<div class="gage-tooltip-name">${escapeHtml(info.name)}</div>`;
+    const place = [info.county, info.state].filter(Boolean).map(escapeHtml).join(", ");
+    html += `<div class="gage-tooltip-sub">USGS ${escapeHtml(info.no)}${place ? ` · ${place}` : ""}</div>`;
+    if (info.area != null) {
+      let area = `${formatNumber(info.area, 1)} mi²`;
+      if (info.contribArea != null && info.contribArea !== info.area) {
+        area += ` (${formatNumber(info.contribArea, 1)} contributing)`;
       }
-    });
+      row("Drainage area", area);
+    }
+    if (info.begin || info.end) {
+      const start = info.begin ? formatDate(info.begin) : "?";
+      const end = info.active ? "present" : info.end ? formatDate(info.end) : "?";
+      row("Flow record", `${start} – ${end}${info.active ? "" : " (not reporting)"}`);
+    }
+    if (info.altitude != null) {
+      row("Altitude", `${formatNumber(info.altitude, 1)} ft ${escapeHtml(info.datum)}`);
+    }
+    if (info.huc) row("HUC-12", escapeHtml(info.huc));
   } else {
-    fetch('/get_upstream_wbids', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(cat_id),
-    })
-    .then(response => response.json())
-    .then(data => {
-      map.setFilter('upstream-catchments', ['any', ['in', 'divide_id', ...data]]);
-      if (data.length === 0) {
-        new maplibregl.Popup()
-          .setLngLat(e.lngLat)
-          .setHTML('No upstreams')
-          .addTo(map);
-      }
-    });
+    html += `<div class="gage-tooltip-name">Gage ${escapeHtml(site)}</div>`;
   }
+  if (feature.properties.id != null) row("Flowpath", `wb-${escapeHtml(feature.properties.id)}`);
+  if (rows.length) html += `<table>${rows.join("")}</table>`;
+  if (!info) {
+    html += `<div class="gage-tooltip-note">${
+      gageCatalogLoading ? "Loading USGS details…" : "Not in the USGS continuous discharge list"
+    }</div>`;
+  }
+  html += `<div class="gage-tooltip-note">Click to select gage</div></div>`;
+  return html;
 }
-let lastClickedLngLat = null; 
-map.on('click', 'catchments', (e) => {
-  cat_id = e.features[0].properties.divide_id;
-  lastClickedLngLat = e.lngLat; // Store the last clicked location
-  update_map(cat_id, e);
-});
 
-// if subset radio buttons changed while there's already a subset displayed
-document.getElementById("radio-catchment").addEventListener('change', function() {
-  const cat_id = document.getElementById('selected-basins').textContent;
-  if (cat_id && cat_id !== 'None - get clicking!' && lastClickedLngLat) {
-    // Create a fake event with the last clicked location
-    const fakeEvent = { lngLat: lastClickedLngLat };
-    update_map(cat_id, fakeEvent);
-  }
-});
-document.getElementById("radio-nexus").addEventListener('change', function() {
-  const cat_id = document.getElementById('selected-basins').textContent;
-  if (cat_id && cat_id !== 'None - get clicking!' && lastClickedLngLat) {
-    // Create a fake event with the last clicked location
-    const fakeEvent = { lngLat: lastClickedLngLat };
-    update_map(cat_id, fakeEvent);
-  }
-});
+let hoveredGage = null;
+let gageCatalogLoading = false;
 
-// Create a popup, but don't add it to the map yet.
-const popup = new maplibregl.Popup({
-  closeButton: false,
-  closeOnClick: false
-});
+function onGageMouseEnter(e) {
+  map.getCanvas().style.cursor = "pointer";
+  const feature = e.features[0];
+  hoveredGage = feature;
 
-map.on('mouseenter', 'conus_gages', (e) => {
-  // Change the cursor style as a UI indicator.
-  map.getCanvas().style.cursor = 'pointer';
-
-  const coordinates = e.features[0].geometry.coordinates.slice();
-  const description = e.features[0].properties.hl_uri + "<br> click for more info";
-
-  // Ensure that if the map is zoomed out such that multiple
-  // copies of the feature are visible, the popup appears
-  // over the copy being pointed to.
+  // If the map is zoomed out far enough to show multiple world copies, shift
+  // the popup onto the copy being pointed at.
+  const coordinates = feature.geometry.coordinates.slice();
   while (Math.abs(e.lngLat.lng - coordinates[0]) > 180) {
     coordinates[0] += e.lngLat.lng > coordinates[0] ? 360 : -360;
   }
 
-  // Populate the popup and set its coordinates
-  // based on the feature found.
-  popup.setLngLat(coordinates).setHTML(description).addTo(map);
-});
-
-map.on("mouseleave", "conus_gages", () => {
-  map.getCanvas().style.cursor = "";
-  popup.remove();
-});
-
-map.on("click", "conus_gages", (e) => {
-  //  https://waterdata.usgs.gov/monitoring-location/02465000
-  window.open(
-    "https://waterdata.usgs.gov/monitoring-location/" +
-    e.features[0].properties.hl_link,
-    "_blank",
-  );
-});
-show = false;
-
-// TOGGLE BUTTON LOGIC
-function initializeToggleSwitches() {
-  // Find all toggle switches
-  const toggleSwitches = document.querySelectorAll(".toggle-switch");
-  // Process each toggle switch
-  toggleSwitches.forEach((toggleSwitch) => {
-    const toggleInput = toggleSwitch.querySelector(".toggle-input");
-    const toggleHandle = toggleSwitch.querySelector(".toggle-handle");
-    const leftText =
-      toggleSwitch.querySelector(".toggle-text-left").textContent;
-    const rightText =
-      toggleSwitch.querySelector(".toggle-text-right").textContent;
-    // Set initial handle text based on the default state using data attribute
-    toggleHandle.textContent = toggleInput.checked ? rightText : leftText;
-    // Add event listener
-    toggleInput.addEventListener("change", function () {
-      setTimeout(() => {
-        if (this.checked) {
-          toggleHandle.textContent = rightText;
-        } else {
-          toggleHandle.textContent = leftText;
-        }
-      }, 180);
+  // The USGS site list loads on first use (instant from the browser cache
+  // after that); fill the tooltip in once it arrives.
+  if (!DomainSearch.siteInfo(gageSiteNumber(feature)) && !gageCatalogLoading) {
+    gageCatalogLoading = true;
+    DomainSearch.loadCatalog().finally(() => {
+      gageCatalogLoading = false;
+      if (hoveredGage && gageHoverPopup.isOpen()) {
+        gageHoverPopup.setHTML(gageTooltipHtml(hoveredGage));
+      }
     });
+  }
+
+  gageHoverPopup.setLngLat(coordinates).setHTML(gageTooltipHtml(feature)).addTo(map);
+}
+
+function onGageMouseLeave() {
+  map.getCanvas().style.cursor = "";
+  hoveredGage = null;
+  gageHoverPopup.remove();
+}
+
+// Zoom to the loaded results, the selected gage, or the last clicked divide.
+function zoomToSelection() {
+  const resultsBounds = resultsState.originalPaint && resultsData()?.bounds;
+  if (resultsBounds) {
+    const [minX, minY, maxX, maxY] = resultsBounds;
+    map.fitBounds([[minX, minY], [maxX, maxY]], { padding: 60 });
+  } else if (selectedGageMarker) {
+    map.flyTo({ center: selectedGageMarker.getLngLat(), zoom: 10, essential: true });
+  } else if (lastClickedDivide) {
+    map.flyTo({ center: lastClickedDivide.lngLat, zoom: 10, essential: true });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// DOM wiring
+// ---------------------------------------------------------------------------
+
+// Map-settings checkboxes and the layer each one shows/hides.
+const LAYER_TOGGLES = [
+  ["gages__input", "conus_gages"],
+  ["camels__input", "camels"],
+  ["nwm__input", "nwm_zarr_chunks"],
+  ["aorc__input", "aorc_zarr_chunks"],
+];
+
+function initLayerToggles() {
+  for (const [checkboxId, layerId] of LAYER_TOGGLES) {
+    const checkbox = document.getElementById(checkboxId);
+    checkbox.addEventListener("change", () => {
+      map.setFilter(layerId, checkbox.checked ? null : HIDDEN_FILTER);
+    });
+  }
+}
+
+// Keep each toggle switch's sliding handle text in sync with its checked state.
+function initToggleSwitches() {
+  document.querySelectorAll(".toggle-switch").forEach((toggleSwitch) => {
+    const input = toggleSwitch.querySelector(".toggle-input");
+    const handle = toggleSwitch.querySelector(".toggle-handle");
+    const leftText = toggleSwitch.querySelector(".toggle-text-left").textContent;
+    const rightText = toggleSwitch.querySelector(".toggle-text-right").textContent;
+
+    const updateHandle = () => {
+      handle.textContent = input.checked ? rightText : leftText;
+    };
+    updateHandle();
+    // Delay so the text changes mid-slide.
+    input.addEventListener("change", () => setTimeout(updateHandle, 180));
   });
 }
-document.addEventListener("DOMContentLoaded", initializeToggleSwitches);
 
-const toggleSwitchGages = document.querySelector("#gages__input");
-toggleSwitchGages.addEventListener("change", function () {
-  if (toggleSwitchGages.checked) {
-    map.setFilter("conus_gages", null); // show gages
-  } else {
-    map.setFilter("conus_gages", ["any", ["==", "hl_uri", ""]]); // hide gages
-  }
-});
+// The map settings panel collapses to just its gear icon. Start collapsed on
+// small screens (where map space is scarce) and open on large ones.
+function initMapLegend() {
+  const legend = document.getElementById("map-legend");
+  const toggle = document.getElementById("map-legend-toggle");
 
-const toggleSwitchCamels = document.querySelector("#camels__input");
-toggleSwitchCamels.addEventListener("change", function () {
-  if (toggleSwitchCamels.checked) {
-    map.setFilter("camels", null); 
-  } else {
-    map.setFilter("camels", ["any", ["==", "hl_uri", ""]]); 
+  if (window.matchMedia("(max-width: 768px)").matches) {
+    legend.classList.add("collapsed");
   }
-});
 
-const toggleSwitchNwm = document.querySelector("#nwm__input");
-toggleSwitchNwm.addEventListener("change", function () {
-  if (toggleSwitchNwm.checked) {
-    map.setFilter("nwm_zarr_chunks", null); 
-  } else {
-    map.setFilter("nwm_zarr_chunks", ["any", ["==", "hl_uri", ""]]); 
-  }
-});
+  const syncAria = () =>
+    toggle.setAttribute("aria-expanded", String(!legend.classList.contains("collapsed")));
+  syncAria();
 
-const toggleSwitchAorc = document.querySelector("#aorc__input");
-toggleSwitchAorc.addEventListener("change", function () {
-  if (toggleSwitchAorc.checked) {
-    map.setFilter("aorc_zarr_chunks", null); 
-  } else {
-    map.setFilter("aorc_zarr_chunks", ["any", ["==", "hl_uri", ""]]); 
-  }
+  toggle.addEventListener("click", () => {
+    legend.classList.toggle("collapsed");
+    syncAria();
+  });
+}
+
+// The sidebar can be dragged wider/narrower by #sidebar-resizer and hidden
+// with the burger button. Both are remembered across reloads.
+const SIDEBAR_WIDTH_KEY = "ngiab-sidebar-width";
+const SIDEBAR_HIDDEN_KEY = "ngiab-sidebar-hidden";
+const SIDEBAR_MIN_WIDTH = 280;
+// Always leave at least this much of the window for the map.
+const SIDEBAR_MIN_MAP_WIDTH = 240;
+
+function initSidebar() {
+  const layout = document.getElementById("app-layout");
+  const sidebar = document.getElementById("sidebar");
+  const resizer = document.getElementById("sidebar-resizer");
+  const showButton = document.getElementById("sidebar-toggle");
+  const hideButton = document.getElementById("sidebar-collapse");
+
+  const clampWidth = (width) =>
+    Math.round(
+      Math.max(SIDEBAR_MIN_WIDTH, Math.min(width, window.innerWidth - SIDEBAR_MIN_MAP_WIDTH))
+    );
+
+  const setWidth = (width) => {
+    layout.style.setProperty("--sidebar-width", `${clampWidth(width)}px`);
+    map?.resize();
+  };
+
+  const saved = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY));
+  if (saved) setWidth(saved);
+
+  // The burger in the sidebar title hides it; the floating one over the map,
+  // only shown while it's hidden, brings it back.
+  const setHidden = (hidden) => {
+    layout.classList.toggle("sidebar-hidden", hidden);
+    localStorage.setItem(SIDEBAR_HIDDEN_KEY, hidden ? "1" : "");
+    map?.resize();
+  };
+  setHidden(localStorage.getItem(SIDEBAR_HIDDEN_KEY) === "1");
+  // On narrow screens the sidebar sits below the map and the page scrolls, so
+  // go back to the top when hiding it and scroll down to it when showing it.
+  const isStacked = () => window.matchMedia("(max-width: 768px)").matches;
+  hideButton.addEventListener("click", () => {
+    setHidden(true);
+    if (isStacked()) window.scrollTo(0, 0);
+    showButton.focus({ preventScroll: true });
+  });
+  showButton.addEventListener("click", () => {
+    setHidden(false);
+    hideButton.focus({ preventScroll: true });
+    if (isStacked()) sidebar.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+
+  resizer.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    resizer.setPointerCapture(e.pointerId);
+    layout.classList.add("resizing");
+    const left = sidebar.getBoundingClientRect().left;
+    const onMove = (ev) => setWidth(ev.clientX - left);
+    const onUp = () => {
+      resizer.removeEventListener("pointermove", onMove);
+      layout.classList.remove("resizing");
+      localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebar.offsetWidth));
+    };
+    resizer.addEventListener("pointermove", onMove);
+    resizer.addEventListener("pointerup", onUp, { once: true });
+    resizer.addEventListener("pointercancel", onUp, { once: true });
+  });
+
+  // Keyboard resizing for the focused handle.
+  resizer.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    const step = e.shiftKey ? 64 : 16;
+    setWidth(sidebar.offsetWidth + (e.key === "ArrowRight" ? step : -step));
+    localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebar.offsetWidth));
+  });
+
+  resizer.addEventListener("dblclick", () => {
+    layout.style.removeProperty("--sidebar-width");
+    localStorage.removeItem(SIDEBAR_WIDTH_KEY);
+    map?.resize();
+  });
+
+  // Keep a saved width from crowding out the map when the window shrinks.
+  window.addEventListener("resize", () => {
+    if (layout.style.getPropertyValue("--sidebar-width")) setWidth(sidebar.offsetWidth);
+  });
+}
+
+function initWorkflowForm() {
+  const on = (id, event, handler) =>
+    document.getElementById(id).addEventListener(event, handler);
+
+  on("runcmd-toggle", "change", () => {
+    updateCliPrefix();
+    updateCliCommand();
+  });
+
+  on("start-time", "change", updateCliCommand);
+  on("end-time", "change", updateCliCommand);
+
+  on("workflow-input", "input", updateCliCommand);
+  on("workflow-input", "change", () => {
+    const domain = getDomain();
+    if (domain?.type === "gage") zoomToGage(domain.site);
+  });
+  initDomainSearch(document.getElementById("workflow-input"));
+
+  // Recompute the upstream highlight when the subset type changes.
+  on("radio-nexus", "change", updateUpstreamHighlight);
+  on("radio-catchment", "change", updateUpstreamHighlight);
+  on("radio-nexus", "change", updateCliCommand);
+  on("radio-catchment", "change", updateCliCommand);
+
+  on("zoom-selection", "click", zoomToSelection);
+  on("copy-to-clip", "click", copyCliCommand);
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  initMap();
+  initSidebar();
+  initWorkflowForm();
+  initModelPanel();
+  initLayerToggles();
+  initToggleSwitches();
+  initMapLegend();
+  updateCliPrefix();
+  updateCliCommand();
 });

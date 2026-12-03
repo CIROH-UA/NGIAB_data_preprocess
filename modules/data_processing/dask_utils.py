@@ -2,23 +2,31 @@ import logging
 import os
 
 from dask.distributed import Client
+from dask.system import CPU_COUNT
 
 logger = logging.getLogger(__name__)
 
 
-def _env_n_workers():
-    # Set workers from an environment variable, if it is a valid integer.
-    value = os.environ.get("NGIAB_DASK_WORKERS")
+def _env_positive_int(name, default):
+    # Read a positive integer from an environment variable, falling back to the default.
+    value = os.environ.get(name)
     if value:
         try:
-            return int(value)
+            parsed = int(value)
+            if parsed > 0:
+                return parsed
         except ValueError:
-            logger.warning("Invalid NGIAB_DASK_WORKERS=%r, ignoring", value)
-    return None
+            pass
+        logger.warning("Invalid %s=%r, ignoring", name, value)
+    return default
 
 
-# Variable to store the number of workers
-_n_workers = _env_n_workers()
+# Downloading forcings is I/O bound, so by default use a few worker processes
+# with many threads each: a quarter of the CPUs as workers (at least one).
+# dask.system.CPU_COUNT respects cgroup CPU quotas and affinity, unlike
+# multiprocessing.cpu_count(), so containers aren't oversubscribed.
+_n_workers = _env_positive_int("NGIAB_DASK_WORKERS", max(1, CPU_COUNT // 4))
+_threads_per_worker = _env_positive_int("NGIAB_DASK_THREADS", 16)
 
 
 # set n_workers from CLI or other code
@@ -30,10 +38,10 @@ def set_n_workers(n_workers):
 
 # replace of Client()
 def _new_client():
-    # If not set from the environment, the number of workers will be determined by Dask's defaults.
-    if _n_workers is not None:
-        logger.info("Starting Dask cluster with %d workers", _n_workers)
-    return Client(n_workers=_n_workers)
+    logger.info(
+        "Starting Dask cluster with %d workers, %d threads each", _n_workers, _threads_per_worker
+    )
+    return Client(n_workers=_n_workers, threads_per_worker=_threads_per_worker)
 
 
 def shutdown_cluster():

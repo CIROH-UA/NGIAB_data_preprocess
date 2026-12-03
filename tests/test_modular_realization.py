@@ -429,3 +429,43 @@ class TestCreateModularRealizationCalibratedParams:
         result = make_realization(["sloth", "nom", "cfe"])
         params = result["global"]["formulations"][0]["params"]
         assert params["main_output_variable"] == MODEL_REGISTRY["cfe"].main_output_variable
+
+
+# ---------------------------------------------------------------------------
+# missing_requirements -- structured form of the dependency warnings
+# ---------------------------------------------------------------------------
+class TestMissingRequirements:
+    """missing_requirements tells a UI which models would fix each warning."""
+
+    def test_cfe_without_sloth(self):
+        from data_processing.create_realization import missing_requirements
+
+        assert missing_requirements(["nom", "cfe"]) == [
+            {
+                "model": "cfe",
+                "any_of": ["sloth"],
+                "message": "CFE requires SLoTH",
+                "insert": "start",
+            }
+        ]
+
+    def test_snow17_lists_registry_runoff_models(self):
+        from data_processing.create_realization import missing_requirements
+
+        (req,) = missing_requirements(["sloth", "snow17", "lstm"])
+        assert req["model"] == "snow17"
+        assert req["insert"] == "end"
+        # topmodel isn't in MODEL_REGISTRY, so it isn't offered
+        assert req["any_of"] == ["cfe", "casam", "sac-sma"]
+
+    def test_valid_chain_has_none(self):
+        from data_processing.create_realization import missing_requirements
+
+        assert missing_requirements(["sloth", "nom", "cfe"]) == []
+
+    @pytest.mark.parametrize("models", [["cfe"], ["nom", "snow17"], ["sloth", "nom", "cfe"]])
+    def test_messages_match_validate_models(self, models):
+        from data_processing.create_realization import missing_requirements
+
+        messages = [req["message"] for req in missing_requirements(models)]
+        assert set(messages) <= set(validate_models(models, routing=False))

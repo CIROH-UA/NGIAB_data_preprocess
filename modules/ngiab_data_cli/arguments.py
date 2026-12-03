@@ -89,7 +89,7 @@ def parse_arguments() -> argparse.Namespace:
         type=str,
         help=(
             "ID of feature to subset, providing a prefix will automatically convert to catid, \n"
-            + "e.g. cat-5173 or gage-01646500 or wb-1234"
+            + "e.g. cat-5173 or gage-01646500 or USGS-01646500 or wb-1234"
         ),
     )
     group.add_argument(
